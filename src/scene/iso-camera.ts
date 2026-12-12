@@ -95,6 +95,35 @@ export class IsoCamera {
     this.target[2] = 0.0;
   }
 
+  /** Re-focus on a ground point. */
+  centreOn(x: number, y: number): void {
+    this.target[0] = x;
+    this.target[1] = y;
+    this.target[2] = 0.0;
+  }
+
+  /** The focus point the view was last adopted around. */
+  get focus(): readonly [number, number, number] {
+    return this.target;
+  }
+
+  /** Map a normalised screen position (sx, sy in [-1, 1], y up) onto the
+   *  z = 0 ground plane. Uses the basis from the last `adopt`. */
+  unproject(sx: number, sy: number, halfExtent: number, aspect: number): [number, number] {
+    const X = sx * halfExtent;
+    const Y = sy * (halfExtent / Math.max(aspect, 0.2));
+    const xx = this.right[0], xy = this.right[1];
+    const yx = this.up[0], yy = this.up[1];
+    const det = xx * yy - xy * yx;
+    if (Math.abs(det) < 1e-9) {
+      return [this.target[0], this.target[1]];
+    }
+    return [
+      (X * yy - Y * xy) / det + this.target[0],
+      (Y * xx - X * yx) / det + this.target[1],
+    ];
+  }
+
   /** Slide the focus across the ground plane (z stays 0). `dx`/`dy` are
    *  screen displacement in metres — right and up — so a drag maps 1:1
    *  onto the image. The up axis is tilted out of the ground, so its
