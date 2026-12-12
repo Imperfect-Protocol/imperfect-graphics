@@ -1,0 +1,37 @@
+/**
+ * The library's public surface — what an app imports. Everything
+ * else (WGSL, buffer plumbing, kernel internals) stays behind these
+ * doors. Perspective world rendering: GpuWorldRenderer + ViewCamera.
+ * Isometric world rendering: IsoCamera + Scene with your own clumps
+ * (see TileClump/BoxClump in the consuming app, or use them as the
+ * pattern), sharing SkyClump's sky and sun unchanged.
+ */
+export { GpuDevice } from "./core/gpu-device";
+export { FrameRecord, GpuBuffer, KernelQueue } from "./core/kernel-queue";
+export { WGSL_COMMON, hash01v } from "./core/wgsl";
+export type { RenderFeatures } from "./renderer/features";
+export { DEFAULT_FEATURES } from "./renderer/features";
+export type { WorldRenderer } from "./renderer/world-renderer";
+export { GpuWorldRenderer } from "./renderer/gpu-world-renderer";
+export type { WorldTextures } from "./renderer/gpu-world-renderer";
+export { CRASH_FLOOR_EYE_M } from "./renderer/world-renderer";
+export type { ViewCamera } from "./scene/camera";
+export { Camera } from "./scene/camera";
+export { IsoCamera } from "./scene/iso-camera";
+export { Scene, RenderClump } from "./scene/scene";
+export { SkyClump } from "./scene/sky-clump";
+export { Light } from "./scene/light";
+export { Geometry } from "./scene/geometry";
+export { Vertices } from "./scene/vertices";
+export { QuadGeometry } from "./geometries/quad";
+export { BoxGeometry } from "./geometries/box";
+export { BUF, STAGE, TEXU } from "./types";
+export type {
+  WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCanvasContext,
+  WgpuCommandEncoder, WgpuComputePipeline, WgpuDevice,
+  WgpuRenderPassEncoder, WgpuRenderPipeline, WgpuTexture, WgpuTextureView,
+} from "./types";
+export {
+  DEFAULT_TIME_OF_DAY, GROUND_GRADE, SKY_MOODS,
+} from "./renderer/time-of-day";
+export type { SkyMood, TimeOfDay } from "./renderer/time-of-day";

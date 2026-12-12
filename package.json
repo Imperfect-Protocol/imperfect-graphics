@@ -1,0 +1,16 @@
+{
+  "name": "imperfect-graphics",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable WebGPU 3D graphics library — the SkyNERD Genesis pipeline (scene graph, kernel queue, instanced clumps, sky/sun) with isometric and perspective camera modes.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.64",
+    "typescript": "^5.7.0"
+  }
+}
