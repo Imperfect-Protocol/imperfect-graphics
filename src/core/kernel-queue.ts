@@ -167,6 +167,12 @@ export class FrameRecord {
     this.words[o + 3] = 0;
   }
 
+  /** The debug-map index carried in extras.w: 0 = composite (normal), and
+   *  1..n name the debug maps shown by the /show console command. */
+  setDebugMap(index: number): void {
+    this.words[59] = index;
+  }
+
   /** The hour's grade row: rgb = the ground's colour filter (0..255,
    *  normalised to mean 1 at its use sites), w = its strength. */
   setGrade(c: readonly [number, number, number], strength: number): void {

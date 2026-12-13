@@ -19,6 +19,10 @@ import type { Light } from "./light";
  *  one render pass. The renderer calls these in the scene's clump
  *  order — the order IS the draw order. */
 export abstract class RenderClump extends Clump {
+  /** When false, the scene neither queues this clump's kernels nor draws
+   *  it (debug views show one layer at a time). Default true. */
+  visible = true;
+
   /** Queue this clump's compute kernels for the frame (step 0 of the
    *  pass table): generate instances, build index-map entries. Each
    *  clump owns its device — the queue is the only handoff. */
@@ -52,7 +56,7 @@ export class Scene {
    *  opens (passes record sequentially on one encoder). */
   generate(queue: KernelQueue, encoder: WgpuCommandEncoder): void {
     for (const clump of this.clumps) {
-      clump.enqueueKernels(queue);
+      if (clump.visible) clump.enqueueKernels(queue);
     }
     queue.flush(encoder);
   }
@@ -61,7 +65,7 @@ export class Scene {
    *  clump order IS the draw order. */
   draw(pass: WgpuRenderPassEncoder): void {
     for (const clump of this.clumps) {
-      clump.drawPass(pass);
+      if (clump.visible) clump.drawPass(pass);
     }
   }
 }
