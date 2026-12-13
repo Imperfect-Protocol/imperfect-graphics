@@ -5,7 +5,7 @@
  * always on — they are the world, not a shading property.
  */
 export interface RenderFeatures {
-  /** The normal·sun hill shading (off by default). */
+  /** The normal·sun hill shading — ON: syndinerd draws real relief. */
   relief: boolean;
   /** The sun disc + the glare veil (off by default). */
   glare: boolean;
@@ -20,7 +20,7 @@ export interface RenderFeatures {
 }
 
 export const DEFAULT_FEATURES: RenderFeatures = {
-  relief: false,
+  relief: true,
   glare: false,
   haze: true,
   sunShadows: false,
