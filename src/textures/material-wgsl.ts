@@ -182,8 +182,8 @@ fn materialRoofGrain(worldXY : vec2f, uv : vec2f) -> f32 {
   return clamp(0.55 * g1 + 0.45 * g2, 0.0, 1.0);
 }
 
-fn materialSpecular(n : vec3f, visibility : f32,
-                    worldXY : vec2f, uv : vec2f, roughness : f32) -> vec3f {
+fn materialSpecularGlare(n : vec3f, visibility : f32,
+                         worldXY : vec2f, uv : vec2f, roughness : f32) -> vec3f {
   let sun = normalize(frame.sunDir.xyz);
   let viewDir = -normalize(frame.fwd.xyz);
   let ndl = dot(n, sun);
@@ -201,8 +201,22 @@ fn materialSpecular(n : vec3f, visibility : f32,
   let strength = mix(1.4, 0.25, r);
   let spec = pow(max(dot(refl, viewDir), 0.0), shininess)
     * 2.0 * roof * visibility * strength * (0.25 + 1.4 * grain);
+  let tint = frame.sunTint.xyz / 255.0;
+  return mix(vec3f(1.0), tint, 0.35) * spec;
+}
+
+fn materialSpecular(n : vec3f, visibility : f32,
+                    worldXY : vec2f, uv : vec2f, roughness : f32) -> vec3f {
+  let sun = normalize(frame.sunDir.xyz);
+  let ndl = dot(n, sun);
+  let roof = smoothstep(0.35, 0.65, n.z);
+  if (ndl <= 0.0 || visibility <= 0.0 || roof <= 0.0) {
+    return vec3f(0.0);
+  }
+  let grain = materialRoofGrain(worldXY, uv);
   let dust = roof * (0.06 + 0.16 * grain) * visibility * max(ndl, 0.0);
   let tint = frame.sunTint.xyz / 255.0;
-  return mix(vec3f(1.0), tint, 0.35) * (spec + dust);
+  let spec = materialSpecularGlare(n, visibility, worldXY, uv, roughness);
+  return spec + mix(vec3f(1.0), tint, 0.35) * dust;
 }
 `;
