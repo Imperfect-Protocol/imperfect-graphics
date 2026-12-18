@@ -118,7 +118,7 @@ fn materialRadioAt(worldXY : vec2f) -> f32 {
 // Light mix: keep direct light at full strength and give radiosity extra
 // power (normalised to the same light units via the gain, then boosted).
 // When radiosity is disabled, direct still carries the scene alone.
-const RADIOSITY_POWER : f32 = 2.0;
+const RADIOSITY_POWER : f32 = 1.0;
 
 fn materialCombineLight(ldNorm : f32, lbRaw : f32) -> f32 {
   let radioOn = material.flags.y > 0.5;
