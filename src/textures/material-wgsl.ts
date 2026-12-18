@@ -1,0 +1,95 @@
+/**
+ * The shared material / light-map WGSL bindings and sampling laws.
+ *
+ * Group 1 is the material bind group used by textured clumps and light
+ * map consumers:
+ *   0 atlas texture (filterable float)
+ *   1 atlas sampler
+ *   2 direct light map (r32float, unfilterable — manual bilinear load)
+ *   3 radiosity map (r32float, unfilterable — manual bilinear load)
+ *   4 MaterialParams uniform
+ *
+ * `MaterialParams` (96 bytes, 16-byte rows):
+ *   plot    : x, y = world tile origin of UV (0,0); z, w = world extent
+ *   flags   : x = direct lightmap on, y = radiosity on, z = textures on,
+ *             w = light gain (normalises N·L so flat ground reads 1.0)
+ *   maps    : x, y = direct map width/height; z, w = radiosity width/height
+ *   ambient : x = ambient floor, y = debug index, z/w spare
+ *   atlas   : x, y = atlas columns/rows, z/w spare
+ *   extra   : spare
+ */
+export const WGSL_MATERIAL = /* wgsl */ `
+struct MaterialParams {
+  plot    : vec4f,
+  flags   : vec4f,
+  maps    : vec4f,
+  ambient : vec4f,
+  atlas   : vec4f,
+  extra   : vec4f,
+};
+@group(1) @binding(0) var materialTex : texture_2d<f32>;
+@group(1) @binding(1) var materialSamp : sampler;
+@group(1) @binding(2) var directMap : texture_2d<f32>;
+@group(1) @binding(3) var radioMap : texture_2d<f32>;
+@group(1) @binding(4) var<uniform> material : MaterialParams;
+
+fn materialPlotUV(worldXY : vec2f) -> vec2f {
+  return (worldXY - material.plot.xy) / max(material.plot.zw, vec2f(1e-4));
+}
+
+fn materialInPlot(worldXY : vec2f) -> bool {
+  let uv = materialPlotUV(worldXY);
+  return uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0;
+}
+
+// r32float is unfilterable in core WebGPU: manual bilinear via textureLoad.
+fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
+  let p = uv * dims - vec2f(0.5);
+  let i = floor(p);
+  let f = p - i;
+  let maxI = vec2i(dims) - vec2i(1);
+  let i0 = clamp(vec2i(i), vec2i(0), maxI);
+  let i1 = clamp(vec2i(i) + vec2i(1), vec2i(0), maxI);
+  let a = textureLoad(tex, i0, 0).r;
+  let b = textureLoad(tex, vec2i(i1.x, i0.y), 0).r;
+  let c = textureLoad(tex, vec2i(i0.x, i1.y), 0).r;
+  let d = textureLoad(tex, i1, 0).r;
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+fn materialDirectAt(worldXY : vec2f) -> f32 {
+  if (material.flags.x < 0.5) {
+    return 0.0;
+  }
+  return materialSampleMap(directMap, materialPlotUV(worldXY), material.maps.xy);
+}
+
+fn materialRadioAt(worldXY : vec2f) -> f32 {
+  if (material.flags.y < 0.5) {
+    return 0.0;
+  }
+  return materialSampleMap(radioMap, materialPlotUV(worldXY), material.maps.zw);
+}
+
+// Combined ground light factor: clamp(Ld * gain + Lb + ambient, 0, 1).
+fn materialGroundLight(worldXY : vec2f) -> f32 {
+  let ld = materialDirectAt(worldXY);
+  let lb = materialRadioAt(worldXY);
+  return clamp(ld * material.flags.w + lb + material.ambient.x, 0.0, 1.0);
+}
+
+// Atlas sample: uv is the face's 0..1 UV, atlasIndex picks the cell.
+fn materialSampleAtlas(uv : vec2f, atlasIndex : i32) -> vec3f {
+  if (material.flags.z < 0.5) {
+    return vec3f(1.0);
+  }
+  let cols = max(i32(material.atlas.x), 1);
+  let rows = max(i32(material.atlas.y), 1);
+  let idx = clamp(atlasIndex, 0, cols * rows - 1);
+  let cell = vec2f(f32(idx % cols), f32(idx / cols));
+  let inset = 0.004;
+  let local = clamp(uv, vec2f(0.0), vec2f(1.0)) * (1.0 - 2.0 * inset) + vec2f(inset);
+  let atlasUV = (cell + local) / vec2f(f32(cols), f32(rows));
+  return textureSample(materialTex, materialSamp, atlasUV).rgb;
+}
+`;

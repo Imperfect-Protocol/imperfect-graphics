@@ -6,11 +6,18 @@
  */
 
 /** The vertex channel formats this pipeline uses. */
-export type VertexChannel = "position" | "normal";
+export type VertexChannel = "position" | "normal" | "uv";
 
 const CHANNEL_SLOTS: Readonly<Record<VertexChannel, number>> = {
   position: 3,
   normal: 3,
+  uv: 2,
+};
+
+const CHANNEL_FORMATS: Readonly<Record<VertexChannel, string>> = {
+  position: "float32x3",
+  normal: "float32x3",
+  uv: "float32x2",
 };
 
 /** An append-only vertex stream: per-channel arrays, frozen on
@@ -67,6 +74,11 @@ export class Vertices {
     return slots * 4;
   }
 
+  /** A copy of the frozen vertex data (for CPU-side bakers/tools). */
+  data(): Float32Array {
+    return this.interleaved();
+  }
+
   /** The attribute descriptors in vertex-buffer-layout order. */
   attributes(): { shaderLocation: number; offset: number; format: string }[] {
     const out: { shaderLocation: number; offset: number; format: string }[] = [];
@@ -75,7 +87,7 @@ export class Vertices {
       out.push({
         shaderLocation: out.length,
         offset,
-        format: "float32x3",
+        format: CHANNEL_FORMATS[channel],
       });
       offset += CHANNEL_SLOTS[channel] * 4;
     }
