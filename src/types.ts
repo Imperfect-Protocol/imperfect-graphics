@@ -178,7 +178,7 @@ export interface WgpuBindGroupLayoutEntry {
   binding: number;
   visibility: number;
   buffer?: { type: string };
-  texture?: { sampleType: string };
+  texture?: { sampleType: string; viewDimension?: string };
   sampler?: { type: string };
   /** Non-zero only for storage-texture bindings (unused today). */
   storageTexture?: { access: string; format: string };

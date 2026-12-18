@@ -226,6 +226,98 @@ function gpuWriteRows(gpu: GpuDevice, raw: WgpuTexture, padded: Uint8Array,
   );
 }
 
+export interface TextureArrayCreateOptions {
+  width: number;
+  height: number;
+  layers: number;
+  format?: string;
+  usage?: number;
+  sampler?: SamplerOptions;
+}
+
+export interface TextureArrayFromImagesOptions {
+  format?: string;
+  sampler?: SamplerOptions;
+  flipY?: boolean;
+}
+
+export interface SVGArrayOptions extends TextureArrayFromImagesOptions {
+  rasterizer: TextureRasterizer;
+}
+
+/** A 2D texture array: one layer per material map, all sharing width,
+ *  height and format. The app rasterizes each SVG at the requested size
+ *  once; the library uploads each canvas to its layer and exposes a
+ *  `texture_2d_array` view + sampler. */
+export class TextureArray {
+  private constructor(
+    readonly width: number,
+    readonly height: number,
+    readonly layers: number,
+    readonly format: string,
+    readonly raw: WgpuTexture,
+    readonly view: WgpuTextureView,
+    readonly sampler: WgpuSampler,
+  ) {}
+
+  static create(gpu: GpuDevice, opts: TextureArrayCreateOptions): TextureArray {
+    const format = opts.format ?? "rgba8unorm";
+    const usage = opts.usage ?? (TEXU.TEXTURE_BINDING | TEXU.COPY_DST);
+    const raw = gpu.device.createTexture({
+      size: { width: opts.width, height: opts.height, depthOrArrayLayers: opts.layers },
+      format,
+      usage,
+      dimension: "2d",
+    });
+    const view = raw.createView({ dimension: "2d-array" });
+    const sampler = createSampler(gpu, opts.sampler);
+    return new TextureArray(opts.width, opts.height, opts.layers, format,
+      raw, view, sampler);
+  }
+
+  static fromImages(gpu: GpuDevice, images: WgpuExternalImage[],
+                    width: number, height: number,
+                    opts: TextureArrayFromImagesOptions = {}): TextureArray {
+    const layers = Math.max(1, images.length);
+    const format = opts.format ?? "rgba8unorm";
+    const usage = TEXU.TEXTURE_BINDING | TEXU.COPY_DST | TEXU.RENDER_ATTACHMENT;
+    const raw = gpu.device.createTexture({
+      size: { width, height, depthOrArrayLayers: layers },
+      format,
+      usage,
+      dimension: "2d",
+    });
+    for (let layer = 0; layer < images.length; layer++) {
+      gpu.queue.copyExternalImageToTexture(
+        { source: images[layer], flipY: opts.flipY ?? true },
+        { texture: raw, mipLevel: 0, origin: { x: 0, y: 0, z: layer } },
+        { width, height, depthOrArrayLayers: 1 },
+      );
+    }
+    const view = raw.createView({ dimension: "2d-array" });
+    const sampler = createSampler(gpu, opts.sampler);
+    return new TextureArray(width, height, layers, format, raw, view, sampler);
+  }
+
+  static async fromSVGs(gpu: GpuDevice, svgs: string[],
+                        width: number, height: number,
+                        opts: SVGArrayOptions): Promise<TextureArray> {
+    if (typeof opts.rasterizer !== "function") {
+      throw new Error(
+        "TextureArray.fromSVGs requires an app-supplied rasterizer callback (SVG rasterization is browser-only)");
+    }
+    const images: WgpuExternalImage[] = [];
+    for (const svg of svgs) {
+      images.push(await opts.rasterizer(svg, width, height));
+    }
+    return TextureArray.fromImages(gpu, images, width, height, opts);
+  }
+
+  dispose(): void {
+    this.raw.destroy();
+  }
+}
+
 /** id → Texture cache: SVG artwork rasterizes once and is reused across
  *  instances/buildings. Also carries the shared rasterizer seam. */
 export class TextureCache {

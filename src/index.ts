@@ -41,12 +41,13 @@ export {
 } from "./renderer/time-of-day";
 export type { SkyMood, TimeOfDay } from "./renderer/time-of-day";
 export {
-  Texture, TextureCache, Material, createSampler, DEFAULT_SAMPLER,
+  Texture, TextureArray, TextureCache, Material, createSampler, DEFAULT_SAMPLER,
   WGSL_MATERIAL,
 } from "./textures/index";
 export type {
   TextureRasterizer, TextureCreateOptions, TextureFromImageOptions,
-  SVGTextureOptions, SamplerOptions, MaterialOptions,
+  SVGTextureOptions, TextureArrayCreateOptions, TextureArrayFromImagesOptions,
+  SVGArrayOptions, SamplerOptions, MaterialOptions,
 } from "./textures/index";
 export {
   LightMapBaker, LightMapTexture,

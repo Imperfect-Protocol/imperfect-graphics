@@ -1,7 +1,8 @@
-export { Texture, TextureCache } from "./texture";
+export { Texture, TextureArray, TextureCache } from "./texture";
 export type {
   TextureRasterizer, TextureCreateOptions, TextureFromImageOptions,
-  SVGTextureOptions,
+  SVGTextureOptions, TextureArrayCreateOptions, TextureArrayFromImagesOptions,
+  SVGArrayOptions,
 } from "./texture";
 export { createSampler, DEFAULT_SAMPLER } from "./sampler";
 export type { SamplerOptions } from "./sampler";

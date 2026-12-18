@@ -1,15 +1,15 @@
 /**
  * The shared material / light-map WGSL bindings and sampling laws.
- * Light/radiosity maps are sampled with a normalized 5×5 convolution
- * over manual bilinear taps (r32float is unfilterable).
  *
  * Group 1 is the material bind group used by textured clumps and light
  * map consumers:
- *   0 atlas texture (filterable float)
- *   1 atlas sampler
- *   2 direct light map (r32float, unfilterable — manual bilinear load)
- *   3 radiosity map (r32float, unfilterable — manual bilinear load)
- *   4 MaterialParams uniform
+ *   0 albedo texture array (PBR albedo, one layer per material)
+ *   1 normal texture array (tangent-space normals)
+ *   2 roughness texture array (r = roughness)
+ *   3 material sampler
+ *   4 direct light map (r32float, unfilterable — manual 5×5 convolution)
+ *   5 radiosity map (r32float, unfilterable — manual 5×5 convolution)
+ *   6 MaterialParams uniform
  *
  * `MaterialParams` (96 bytes, 16-byte rows):
  *   plot    : x, y = world tile origin of UV (0,0); z, w = world extent
@@ -17,7 +17,7 @@
  *             w = light gain (normalises N·L so flat ground reads 1.0)
  *   maps    : x, y = direct map width/height; z, w = radiosity width/height
  *   ambient : x = ambient floor, y = debug index, z/w spare
- *   atlas   : x, y = atlas columns/rows, z/w spare
+ *   atlas   : spare (kept for uniform layout stability)
  *   extra   : spare
  */
 export const WGSL_MATERIAL = /* wgsl */ `
@@ -29,11 +29,13 @@ struct MaterialParams {
   atlas   : vec4f,
   extra   : vec4f,
 };
-@group(1) @binding(0) var materialTex : texture_2d<f32>;
-@group(1) @binding(1) var materialSamp : sampler;
-@group(1) @binding(2) var directMap : texture_2d<f32>;
-@group(1) @binding(3) var radioMap : texture_2d<f32>;
-@group(1) @binding(4) var<uniform> material : MaterialParams;
+@group(1) @binding(0) var albedoArray : texture_2d_array<f32>;
+@group(1) @binding(1) var normalArray : texture_2d_array<f32>;
+@group(1) @binding(2) var roughnessArray : texture_2d_array<f32>;
+@group(1) @binding(3) var materialSamp : sampler;
+@group(1) @binding(4) var directMap : texture_2d<f32>;
+@group(1) @binding(5) var radioMap : texture_2d<f32>;
+@group(1) @binding(6) var<uniform> material : MaterialParams;
 
 fn materialPlotUV(worldXY : vec2f) -> vec2f {
   return (worldXY - material.plot.xy) / max(material.plot.zw, vec2f(1e-4));
@@ -132,9 +134,47 @@ fn materialGroundLight(worldXY : vec2f) -> f32 {
   return materialCombineLight(ld, lb);
 }
 
+// PBR surface sample from the three 48×48 SVG-generated arrays.
+struct PbrSurface {
+  albedo : vec3f,
+  normal : vec3f,
+  roughness : f32,
+};
+
+fn materialSamplePbr(uv : vec2f, layer : i32) -> PbrSurface {
+  if (material.flags.z < 0.5) {
+    return PbrSurface(vec3f(1.0), vec3f(0.5, 0.5, 1.0), 0.65);
+  }
+  let idx = clamp(layer, 0, 9);
+  let albedo = textureSampleLevel(albedoArray, materialSamp, uv, idx, 0.0).rgb;
+  let normal = textureSampleLevel(normalArray, materialSamp, uv, idx, 0.0).rgb;
+  let rough = textureSampleLevel(roughnessArray, materialSamp, uv, idx, 0.0).r;
+  return PbrSurface(albedo, normal, rough);
+}
+
+// Cotangent frame from world position + UV derivatives, then apply the
+// tangent-space normal map.
+fn materialTangentNormal(worldPos : vec3f, uv : vec2f,
+                         n : vec3f, mapN : vec3f) -> vec3f {
+  let dp1 = dpdx(worldPos);
+  let dp2 = dpdy(worldPos);
+  let duv1 = dpdx(uv);
+  let duv2 = dpdy(uv);
+  let dp2perp = cross(dp2, n);
+  let dp1perp = cross(n, dp1);
+  let T = dp2perp * duv1.x + dp1perp * duv2.x;
+  let B = dp2perp * duv1.y + dp1perp * duv2.y;
+  let invmax = inverseSqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+  let t = normalize(T * invmax + vec3f(1e-6, 0.0, 0.0));
+  let b = normalize(B * invmax + vec3f(0.0, 1e-6, 0.0));
+  let ts = normalize(mapN * 2.0 - vec3f(1.0));
+  return normalize(t * ts.x + b * ts.y + n * ts.z);
+}
+
 // Specular sun reflection into the orthographic camera — strongest on
-// roofs/slopes, gated by direct sun visibility. Roof reflections are
-// broken up by a fine noise grain and carry a thin sunlit dust sheen.
+// roofs/slopes, gated by direct sun visibility. Roughness controls the
+// highlight width/strength; roof reflections are broken up by a fine
+// noise grain and carry a thin sunlit dust sheen.
 fn materialRoofGrain(worldXY : vec2f, uv : vec2f) -> f32 {
   // explicit LOD: safe in the non-uniform roof/visibility branches
   let g1 = textureSampleLevel(noiseTex, noiseSamp, worldXY * 0.31 + uv * 3.7, 0.0).g;
@@ -143,7 +183,7 @@ fn materialRoofGrain(worldXY : vec2f, uv : vec2f) -> f32 {
 }
 
 fn materialSpecular(n : vec3f, visibility : f32,
-                    worldXY : vec2f, uv : vec2f) -> vec3f {
+                    worldXY : vec2f, uv : vec2f, roughness : f32) -> vec3f {
   let sun = normalize(frame.sunDir.xyz);
   let viewDir = -normalize(frame.fwd.xyz);
   let ndl = dot(n, sun);
@@ -156,25 +196,13 @@ fn materialSpecular(n : vec3f, visibility : f32,
     return vec3f(0.0);
   }
   let grain = materialRoofGrain(worldXY, uv);
-  let spec = pow(max(dot(refl, viewDir), 0.0), 6.0)
-    * 2.0 * roof * visibility * (0.25 + 1.4 * grain);
+  let r = clamp(roughness, 0.0, 1.0);
+  let shininess = mix(56.0, 4.0, r);
+  let strength = mix(1.4, 0.25, r);
+  let spec = pow(max(dot(refl, viewDir), 0.0), shininess)
+    * 2.0 * roof * visibility * strength * (0.25 + 1.4 * grain);
   let dust = roof * (0.06 + 0.16 * grain) * visibility * max(ndl, 0.0);
   let tint = frame.sunTint.xyz / 255.0;
   return mix(vec3f(1.0), tint, 0.35) * (spec + dust);
-}
-
-// Atlas sample: uv is the face's 0..1 UV, atlasIndex picks the cell.
-fn materialSampleAtlas(uv : vec2f, atlasIndex : i32) -> vec3f {
-  if (material.flags.z < 0.5) {
-    return vec3f(1.0);
-  }
-  let cols = max(i32(material.atlas.x), 1);
-  let rows = max(i32(material.atlas.y), 1);
-  let idx = clamp(atlasIndex, 0, cols * rows - 1);
-  let cell = vec2f(f32(idx % cols), f32(idx / cols));
-  let inset = 0.004;
-  let local = clamp(uv, vec2f(0.0), vec2f(1.0)) * (1.0 - 2.0 * inset) + vec2f(inset);
-  let atlasUV = (cell + local) / vec2f(f32(cols), f32(rows));
-  return textureSample(materialTex, materialSamp, atlasUV).rgb;
 }
 `;
