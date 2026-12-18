@@ -1,5 +1,7 @@
 /**
  * The shared material / light-map WGSL bindings and sampling laws.
+ * Light/radiosity maps are sampled with a normalized 5×5 convolution
+ * over manual bilinear taps (r32float is unfilterable).
  *
  * Group 1 is the material bind group used by textured clumps and light
  * map consumers:
@@ -43,7 +45,7 @@ fn materialInPlot(worldXY : vec2f) -> bool {
 }
 
 // r32float is unfilterable in core WebGPU: manual bilinear via textureLoad.
-fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
+fn materialSampleBilinear(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
   let p = uv * dims - vec2f(0.5);
   let i = floor(p);
   let f = p - i;
@@ -55,6 +57,46 @@ fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
   let c = textureLoad(tex, vec2i(i0.x, i1.y), 0).r;
   let d = textureLoad(tex, i1, 0).r;
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// 5×5 convolution kernel (sum = 20):
+//   0 0 1 0 0
+//   0 1 2 1 0
+//   1 2 4 2 1
+//   0 1 2 1 0
+//   0 0 1 0 0
+fn materialKernelWeight(x : i32, y : i32) -> f32 {
+  let ax = abs(x);
+  let ay = abs(y);
+  if (ay == 2) {
+    return select(0.0, 1.0, ax == 0);
+  }
+  if (ay == 1) {
+    if (ax > 1) { return 0.0; }
+    return select(1.0, 2.0, ax == 0);
+  }
+  if (ax > 2) { return 0.0; }
+  if (ax == 0) { return 4.0; }
+  if (ax == 1) { return 2.0; }
+  return 1.0;
+}
+
+// 5×5 convolution over bilinear taps — softens shadow/radiosity texel
+// transitions when applied in the fragment shader without needing a
+// filterable texture format.
+fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
+  let stepUV = vec2f(1.0) / max(dims, vec2f(1.0));
+  var sum = 0.0;
+  for (var y = -2; y <= 2; y = y + 1) {
+    for (var x = -2; x <= 2; x = x + 1) {
+      let w = materialKernelWeight(x, y);
+      if (w > 0.0) {
+        let offset = vec2f(f32(x), f32(y)) * stepUV;
+        sum = sum + w * materialSampleBilinear(tex, uv + offset, dims);
+      }
+    }
+  }
+  return sum / 20.0;
 }
 
 fn materialDirectAt(worldXY : vec2f) -> f32 {
