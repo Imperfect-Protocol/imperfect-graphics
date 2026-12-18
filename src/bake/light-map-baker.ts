@@ -9,9 +9,10 @@
  * texture. Submitted once on demand; the returned texture is locked and
  * reused as a shader binding until the next bake.
  *
- * Radiosity bake (G3): a lower-res second map. For each shadowed texel
- * the ray toward the light finds the first occluder hit q; energy is
- * transferred with
+ * Radiosity bake (G3): a lower-res second map that also carries a
+ * lower-resolution copy of the direct shadow ray trace (visibility ·
+ * N·L) to add light. For each shadowed texel the ray toward the light
+ * finds the first occluder hit q; bounce energy is transferred with
  *   E = B_s · cos_s · cos_r / (π (r² + ε)) · A_s
  *   B_r = ρ_r · E
  * using both cosines, source area A_s = meshArea / (W·H), reflectance
@@ -480,10 +481,15 @@ fn bakeRadiosity(@builtin(global_invocation_id) gid : vec3u) {
   let s = gridSample(uv);
   let L = normalize(u.sunDir.xyz);
   let ro = s.pos + s.nrm * u.sunDir.w;
+  let ndl = max(dot(s.nrm, L), 0.0);
+  var directLow = 0.0;
   var bounce = 0.0;
-  if (max(dot(s.nrm, L), 0.0) > 0.0) {
+  if (ndl > 0.0) {
     let hit = traceFirst(ro, L);
-    if (hit.hit) {
+    if (!hit.hit) {
+      // lower-resolution copy of the direct shadow light map
+      directLow = ndl;
+    } else {
       // source texel energy: direct + previous bounce sampled at the
       // hit's ground projection (inside a building footprint the direct
       // map is the lit owner texel, so walls feed fill into their shadow)
@@ -505,7 +511,8 @@ fn bakeRadiosity(@builtin(global_invocation_id) gid : vec3u) {
       bounce = clamp(u.extent.y * source * transfer, 0.0, 1.0);
     }
   }
-  textureStore(radioOut, vec2i(gid.xy), vec4f(bounce, 0.0, 0.0, 1.0));
+  // radiosity map = lower-res direct shadow map + bounce fill
+  textureStore(radioOut, vec2i(gid.xy), vec4f(clamp(directLow + bounce, 0.0, 1.0), 0.0, 0.0, 1.0));
 }
 `;
 
