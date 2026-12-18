@@ -113,11 +113,54 @@ fn materialRadioAt(worldXY : vec2f) -> f32 {
   return materialSampleMap(radioMap, materialPlotUV(worldXY), material.maps.zw);
 }
 
-// Combined ground light factor: clamp(Ld * gain + Lb + ambient, 0, 1).
+// Light mix: keep direct light at full strength and give radiosity extra
+// power (normalised to the same light units via the gain, then boosted).
+// When radiosity is disabled, direct still carries the scene alone.
+const RADIOSITY_POWER : f32 = 2.0;
+
+fn materialCombineLight(ldNorm : f32, lbRaw : f32) -> f32 {
+  let radioOn = material.flags.y > 0.5;
+  let ld = select(0.0, ldNorm, material.flags.x > 0.5);
+  let lb = select(0.0, lbRaw * material.flags.w * RADIOSITY_POWER, radioOn);
+  return clamp(ld + lb + material.ambient.x, 0.0, 1.0);
+}
+
+// Combined ground light factor: full direct + boosted radiosity + ambient.
 fn materialGroundLight(worldXY : vec2f) -> f32 {
-  let ld = materialDirectAt(worldXY);
+  let ld = materialDirectAt(worldXY) * material.flags.w;
   let lb = materialRadioAt(worldXY);
-  return clamp(ld * material.flags.w + lb + material.ambient.x, 0.0, 1.0);
+  return materialCombineLight(ld, lb);
+}
+
+// Specular sun reflection into the orthographic camera — strongest on
+// roofs/slopes, gated by direct sun visibility. Roof reflections are
+// broken up by a fine noise grain and carry a thin sunlit dust sheen.
+fn materialRoofGrain(worldXY : vec2f, uv : vec2f) -> f32 {
+  // explicit LOD: safe in the non-uniform roof/visibility branches
+  let g1 = textureSampleLevel(noiseTex, noiseSamp, worldXY * 0.31 + uv * 3.7, 0.0).g;
+  let g2 = textureSampleLevel(noiseTex, noiseSamp, worldXY * 1.73 - uv * 5.3, 0.0).b;
+  return clamp(0.55 * g1 + 0.45 * g2, 0.0, 1.0);
+}
+
+fn materialSpecular(n : vec3f, visibility : f32,
+                    worldXY : vec2f, uv : vec2f) -> vec3f {
+  let sun = normalize(frame.sunDir.xyz);
+  let viewDir = -normalize(frame.fwd.xyz);
+  let ndl = dot(n, sun);
+  if (ndl <= 0.0 || visibility <= 0.0) {
+    return vec3f(0.0);
+  }
+  let refl = reflect(-sun, n);
+  let roof = smoothstep(0.35, 0.65, n.z);
+  if (roof <= 0.0) {
+    return vec3f(0.0);
+  }
+  let grain = materialRoofGrain(worldXY, uv);
+  let spec = pow(max(dot(refl, viewDir), 0.0), 6.0)
+    * 2.0 * roof * visibility * (0.25 + 1.4 * grain);
+  let dust = roof * (0.06 + 0.16 * grain) * visibility * max(ndl, 0.0);
+  let tint = frame.sunTint.xyz / 255.0;
+  return mix(vec3f(1.0), tint, 0.35) * (spec + dust);
 }
 
 // Atlas sample: uv is the face's 0..1 UV, atlasIndex picks the cell.
