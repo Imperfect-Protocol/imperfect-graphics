@@ -285,7 +285,8 @@ fn materialSpecularGlare(n : vec3f, visibility : f32,
   let spec = pow(max(dot(refl, viewDir), 0.0), shininess)
     * 2.0 * roof * visibility * strength * (0.25 + 1.4 * grain);
   let tint = frame.sunTint.xyz / 255.0;
-  return mix(vec3f(1.0), tint, 0.35) * spec;
+  let glow = vec3f(1.0, 0.42, 0.12);
+  return mix(glow, tint, 0.25) * spec;
 }
 
 fn materialSpecular(n : vec3f, visibility : f32,
@@ -300,7 +301,7 @@ fn materialSpecular(n : vec3f, visibility : f32,
   let dust = roof * (0.06 + 0.16 * grain) * visibility * max(ndl, 0.0);
   let tint = frame.sunTint.xyz / 255.0;
   let spec = materialSpecularGlare(n, visibility, worldXY, uv, roughness);
-  return spec + mix(vec3f(1.0), tint, 0.35) * dust;
+  return spec + mix(vec3f(1.0, 0.55, 0.25), tint, 0.35) * dust;
 }
 `);
   return parts.join("");
