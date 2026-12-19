@@ -18,7 +18,8 @@
  *   maps    : x, y = direct map width/height; z, w = radiosity width/height
  *   ambient : x = ambient floor, y = debug index, z/w spare
  *   atlas   : spare (kept for uniform layout stability)
- *   extra   : spare
+ *   extra   : x = color grid, y = visibility radius tiles,
+ *             z = haze start tiles, w = smooth grid
  */
 export const WGSL_MATERIAL = /* wgsl */ `
 struct MaterialParams {
