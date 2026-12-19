@@ -231,10 +231,11 @@ struct PbrSurface {
   layer : i32,
 };
 
-fn materialSamplePbr(uv : vec2f, screenPos : vec2f, layer : i32, worldXY : vec2f) -> PbrSurface {
+fn materialSamplePbr(uv : vec2f, screenUV : vec2f, layer : i32, worldXY : vec2f) -> PbrSurface {
   let base = clamp(layer, 0, ${materialCount - 1});
-  ${featureOn ? `let dims = vec2i(i32(frame.up.w), i32(frame.fwd.w));
-  let px = clamp(vec2i(floor(screenPos)), vec2i(0), dims - vec2i(1));
+  ${featureOn ? `let dimsF = vec2f(frame.up.w, frame.fwd.w);
+  let dims = vec2i(i32(dimsF.x), i32(dimsF.y));
+  let px = clamp(vec2i(floor(screenUV * dimsF)), vec2i(0), dims - vec2i(1));
   let f = i32(round(textureLoad(featureScreen, px, 0).r * 255.0));
   let idx = clamp(f, 0, ${materialCount - 1});` : `let idx = base;`}
   let lod = materialTextureLod(worldXY);
@@ -291,8 +292,8 @@ fn materialSpecularGlare(n : vec3f, visibility : f32,
   }
   let grain = materialRoofGrain(worldXY, uv);
   let r = clamp(roughness, 0.0, 1.0);
-  let shininess = mix(56.0, 4.0, r);
-  let strength = mix(1.4, 0.25, r);
+  let shininess = mix(56.0, 6.0, r);
+  let strength = mix(1.4, 0.55, r);
   let spec = pow(max(dot(refl, viewDir), 0.0), shininess)
     * 2.0 * roof * visibility * strength * (0.25 + 1.4 * grain);
   let tint = frame.sunTint.xyz / 255.0;
