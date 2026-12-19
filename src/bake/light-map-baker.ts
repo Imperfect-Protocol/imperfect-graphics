@@ -54,10 +54,8 @@ export interface LightMapObb {
     readonly [number, number, number],
     readonly [number, number, number],
   ];
-  /** Optional owner footprint [minX, minY, maxX, maxY]: a receiver
-   *  inside this rectangle skips the OBB (self-occlusion rule — all
-   *  parts of one building share its footprint). Defaults to the
-   *  OBB's own XY bounds. */
+  /** Optional owner footprint [minX, minY, maxX, maxY] (kept for OBB
+   *  metadata; all parts occlude receivers, including the owner). */
   footprint?: readonly [number, number, number, number];
 }
 
@@ -66,6 +64,9 @@ export interface LightMapBakeInput {
   occluders?: readonly LightMapObb[];
   /** Unit vector pointing TOWARD the sun. */
   sunDir: readonly [number, number, number];
+  /** Optional jittered sun directions for soft shadows (up to 5). Missing
+   *  entries fall back to sunDir. */
+  sunDirs?: readonly (readonly [number, number, number])[];
   /** Map width/height in texels (square); default 480 direct. */
   resolution?: number;
   /** Surface offset along the normal, default 0.03. */
@@ -133,6 +134,10 @@ struct BakeUniforms {
   extent : vec4f,   // meshArea, reflectance, sourceAlbedo, scale
   opts   : vec4f,   // maxDistance, unused, unused, unused
   extra  : vec4f,
+  sun1   : vec4f,
+  sun2   : vec4f,
+  sun3   : vec4f,
+  sun4   : vec4f,
 };
 struct Obb {
   center : vec4f,
@@ -276,6 +281,18 @@ fn blocked(ro : vec3f, rd : vec3f) -> bool {
   return terrainOccluded(ro, rd);
 }
 
+fn directDirection(s : Surf, L : vec3f) -> f32 {
+  let ndl = max(dot(s.nrm, L), 0.0);
+  if (ndl <= 0.0) {
+    return 0.0;
+  }
+  let ro = s.pos + s.nrm * u.sunDir.w;
+  if (blocked(ro, L)) {
+    return 0.0;
+  }
+  return ndl;
+}
+
 @group(0) @binding(3) var directOut : texture_storage_2d<r32float, write>;
 
 @compute @workgroup_size(8, 8)
@@ -287,16 +304,12 @@ fn bakeDirect(@builtin(global_invocation_id) gid : vec3u) {
   }
   let uv = (vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2f(f32(w), f32(h));
   let s = gridSample(uv);
-  let L = normalize(u.sunDir.xyz);
-  let ndl = max(dot(s.nrm, L), 0.0);
-  var vis = 1.0;
-  if (ndl > 0.0) {
-    let ro = s.pos + s.nrm * u.sunDir.w;
-    if (blocked(ro, L)) {
-      vis = 0.0;
-    }
-  }
-  textureStore(directOut, vec2i(gid.xy), vec4f(vis * ndl, 0.0, 0.0, 1.0));
+  let acc = directDirection(s, normalize(u.sunDir.xyz))
+    + directDirection(s, normalize(u.sun1.xyz))
+    + directDirection(s, normalize(u.sun2.xyz))
+    + directDirection(s, normalize(u.sun3.xyz))
+    + directDirection(s, normalize(u.sun4.xyz));
+  textureStore(directOut, vec2i(gid.xy), vec4f(acc / 5.0, 0.0, 0.0, 1.0));
 }
 `;
 
@@ -308,6 +321,10 @@ struct BakeUniforms {
   extent : vec4f,   // meshArea, reflectance, sourceAlbedo, scale
   opts   : vec4f,
   extra  : vec4f,
+  sun1   : vec4f,
+  sun2   : vec4f,
+  sun3   : vec4f,
+  sun4   : vec4f,
 };
 struct Obb {
   center : vec4f,
@@ -478,16 +495,7 @@ fn sampleMap(tex : texture_2d<f32>, uv : vec2f) -> f32 {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-@compute @workgroup_size(8, 8)
-fn bakeRadiosity(@builtin(global_invocation_id) gid : vec3u) {
-  let w = u32(u.mapSize.x);
-  let h = u32(u.mapSize.y);
-  if (gid.x >= w || gid.y >= h) {
-    return;
-  }
-  let uv = (vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2f(f32(w), f32(h));
-  let s = gridSample(uv);
-  let L = normalize(u.sunDir.xyz);
+fn radioDirection(s : Surf, L : vec3f) -> vec2f {
   let ro = s.pos + s.nrm * u.sunDir.w;
   let ndl = max(dot(s.nrm, L), 0.0);
   var directLow = 0.0;
@@ -513,12 +521,31 @@ fn bakeRadiosity(@builtin(global_invocation_id) gid : vec3u) {
       let dir = d / r;
       let cosR = max(dot(s.nrm, dir), 0.0);
       let cosS = max(dot(hit.n, -dir), 0.0);
-      let areaSource = u.extent.x / max(f32(w * h), 1.0);
+      let areaSource = u.extent.x / max(f32(u32(u.mapSize.x) * u32(u.mapSize.y)), 1.0);
       let geom = cosR * cosS / (3.14159265 * (r * r + 0.05)) * areaSource * u.extent.w;
       let transfer = min(geom, 1.0);
       bounce = clamp(u.extent.y * source * transfer, 0.0, 1.0);
     }
   }
+  return vec2f(directLow, bounce);
+}
+
+@compute @workgroup_size(8, 8)
+fn bakeRadiosity(@builtin(global_invocation_id) gid : vec3u) {
+  let w = u32(u.mapSize.x);
+  let h = u32(u.mapSize.y);
+  if (gid.x >= w || gid.y >= h) {
+    return;
+  }
+  let uv = (vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2f(f32(w), f32(h));
+  let s = gridSample(uv);
+  let total = radioDirection(s, normalize(u.sunDir.xyz))
+    + radioDirection(s, normalize(u.sun1.xyz))
+    + radioDirection(s, normalize(u.sun2.xyz))
+    + radioDirection(s, normalize(u.sun3.xyz))
+    + radioDirection(s, normalize(u.sun4.xyz));
+  let directLow = total.x / 5.0;
+  let bounce = total.y / 5.0;
   // radiosity map = lower-res direct shadow map + bounce fill
   textureStore(radioOut, vec2i(gid.xy), vec4f(clamp(directLow + bounce, 0.0, 1.0), 0.0, 0.0, 1.0));
 }
@@ -824,7 +851,7 @@ export class LightMapBaker {
 
     const sun = input.sunDir;
     const len = Math.hypot(sun[0], sun[1], sun[2]) || 1;
-    const uniforms = new Float32Array(24);
+    const uniforms = new Float32Array(40);
     uniforms[0] = sun[0] / len;
     uniforms[1] = sun[1] / len;
     uniforms[2] = sun[2] / len;
@@ -842,6 +869,15 @@ export class LightMapBaker {
     uniforms[14] = sourceAlbedo;
     uniforms[15] = scale;
     uniforms[16] = input.maxDistance ?? 40;
+    const sunDirs = input.sunDirs && input.sunDirs.length > 0 ? input.sunDirs : [sun];
+    for (let i = 1; i < 5; i++) {
+      const d = sunDirs[Math.min(i, sunDirs.length - 1)];
+      const dl = Math.hypot(d[0], d[1], d[2]) || 1;
+      const o = 20 + i * 4;
+      uniforms[o] = d[0] / dl;
+      uniforms[o + 1] = d[1] / dl;
+      uniforms[o + 2] = d[2] / dl;
+    }
     const uniformBuf = GpuBuffer.seeded(this.gpu, uniforms, BUF.UNIFORM);
     return {
       uniform: uniformBuf,
