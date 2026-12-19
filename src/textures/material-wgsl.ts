@@ -1,34 +1,87 @@
 /**
  * The shared material / light-map WGSL bindings and sampling laws.
  *
- * Group 1 is the material bind group used by textured clumps and light
- * map consumers:
+ * Compile-time variants: `wgslMaterial(config)` emits only the code for
+ * the enabled pipeline stages (no runtime on/off flags in shaders).
+ * `WGSL_MATERIAL` is the all-on 5×5 default for backwards compatibility.
+ *
+ * Group 1 bindings:
  *   0 albedo texture array (PBR albedo, one layer per material)
  *   1 normal texture array (tangent-space normals)
  *   2 roughness texture array (r = roughness)
  *   3 material sampler
- *   4 direct light map (r32float, unfilterable — manual 5×5 convolution)
- *   5 radiosity map (r32float, unfilterable — manual 5×5 convolution)
+ *   4 direct light map (r32float, unfilterable)
+ *   5 radiosity map (r32float, unfilterable)
  *   6 MaterialParams uniform
  *
- * `MaterialParams` (96 bytes, 16-byte rows):
- *   plot    : x, y = world tile origin of UV (0,0); z, w = world extent
- *   flags   : x = direct lightmap on, y = radiosity on, z = textures on,
- *             w = light gain (normalises N·L so flat ground reads 1.0)
- *   maps    : x, y = direct map width/height; z, w = radiosity width/height
- *   ambient : x = ambient floor, y = debug index, z/w spare
- *   atlas   : spare (kept for uniform layout stability)
- *   extra   : x = color grid, y = visibility radius tiles,
- *             z = haze start tiles, w = smooth grid
+ * MaterialParams (96 bytes, 16-byte rows):
+ *   plot  : x,y = world tile origin of UV (0,0); z,w = world extent
+ *   light : x = light gain, y = ambient floor, z,w spare
+ *   maps  : x,y = direct map width/height; z,w = radiosity width/height
+ *   range : x = visibility radius tiles, y = haze start tiles, z,w spare
+ *   extra : spare
+ *   spare : spare
  */
-export const WGSL_MATERIAL = /* wgsl */ `
+export interface MaterialShaderConfig {
+  lightmap: boolean;
+  radiosity: boolean;
+  textures: boolean;
+  kernelSize: 1 | 3 | 5;
+}
+
+const DEFAULT_CONFIG: MaterialShaderConfig = {
+  lightmap: true,
+  radiosity: true,
+  textures: true,
+  kernelSize: 5,
+};
+
+/** Unrolled convolution over bilinear taps — only non-zero taps emitted. */
+function kernelCode(size: 1 | 3 | 5): string {
+  if (size === 1) {
+    return /* wgsl */ `
+fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
+  return materialSampleBilinear(tex, uv, dims);
+}
+`;
+  }
+  const taps: Array<[number, number, number]> = size === 3
+    ? [
+        [-1, -1, 1], [0, -1, 2], [1, -1, 1],
+        [-1, 0, 2], [0, 0, 4], [1, 0, 2],
+        [-1, 1, 1], [0, 1, 2], [1, 1, 1],
+      ]
+    : [
+        [0, -2, 2],
+        [-1, -1, 1], [0, -1, 1], [1, -1, 1],
+        [-2, 0, 2], [-1, 0, 1], [0, 0, 4], [1, 0, 1], [2, 0, 2],
+        [-1, 1, 1], [0, 1, 1], [1, 1, 1],
+        [0, 2, 2],
+      ];
+  const sum = taps.reduce((n, [, , w]) => n + w, 0);
+  const lines = taps.map(([dx, dy, w]) =>
+    `  sum = sum + ${w.toFixed(1)} * materialSampleBilinear(tex, uv + vec2f(${dx.toFixed(1)}, ${dy.toFixed(1)}) * stepUV, dims);`,
+  ).join("\n");
+  return /* wgsl */ `
+fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
+  let stepUV = vec2f(1.0) / max(dims, vec2f(1.0));
+  var sum = 0.0;
+${lines}
+  return sum / ${sum.toFixed(1)};
+}
+`;
+}
+
+export function wgslMaterial(config: MaterialShaderConfig = DEFAULT_CONFIG): string {
+  const parts: string[] = [];
+  parts.push(/* wgsl */ `
 struct MaterialParams {
-  plot    : vec4f,
-  flags   : vec4f,
-  maps    : vec4f,
-  ambient : vec4f,
-  atlas   : vec4f,
-  extra   : vec4f,
+  plot  : vec4f,
+  light : vec4f,
+  maps  : vec4f,
+  range : vec4f,
+  extra : vec4f,
+  spare : vec4f,
 };
 @group(1) @binding(0) var albedoArray : texture_2d_array<f32>;
 @group(1) @binding(1) var normalArray : texture_2d_array<f32>;
@@ -46,7 +99,10 @@ fn materialInPlot(worldXY : vec2f) -> bool {
   let uv = materialPlotUV(worldXY);
   return uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0;
 }
+`);
 
+  if (config.lightmap) {
+    parts.push(/* wgsl */ `
 // r32float is unfilterable in core WebGPU: manual bilinear via textureLoad.
 fn materialSampleBilinear(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
   let p = uv * dims - vec2f(0.5);
@@ -61,81 +117,42 @@ fn materialSampleBilinear(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f3
   let d = textureLoad(tex, i1, 0).r;
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
-
-// 5×5 convolution kernel (sum = 20):
-//   0 0 1 0 0
-//   0 1 2 1 0
-//   1 2 4 2 1
-//   0 1 2 1 0
-//   0 0 1 0 0
-fn materialKernelWeight(x : i32, y : i32) -> f32 {
-  let ax = abs(x);
-  let ay = abs(y);
-  if (ay == 2) {
-    return select(0.0, 1.0, ax == 0);
-  }
-  if (ay == 1) {
-    if (ax > 1) { return 0.0; }
-    return select(1.0, 2.0, ax == 0);
-  }
-  if (ax > 2) { return 0.0; }
-  if (ax == 0) { return 4.0; }
-  if (ax == 1) { return 2.0; }
-  return 1.0;
-}
-
-// 5×5 convolution over bilinear taps — softens shadow/radiosity texel
-// transitions when applied in the fragment shader without needing a
-// filterable texture format.
-fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
-  let stepUV = vec2f(1.0) / max(dims, vec2f(1.0));
-  var sum = 0.0;
-  for (var y = -2; y <= 2; y = y + 1) {
-    for (var x = -2; x <= 2; x = x + 1) {
-      let w = materialKernelWeight(x, y);
-      if (w > 0.0) {
-        let offset = vec2f(f32(x), f32(y)) * stepUV;
-        sum = sum + w * materialSampleBilinear(tex, uv + offset, dims);
-      }
-    }
-  }
-  return sum / 20.0;
-}
-
+${kernelCode(config.kernelSize)}
 fn materialDirectAt(worldXY : vec2f) -> f32 {
-  if (material.flags.x < 0.5) {
-    return 0.0;
-  }
   return materialSampleMap(directMap, materialPlotUV(worldXY), material.maps.xy);
 }
-
-fn materialRadioAt(worldXY : vec2f) -> f32 {
-  if (material.flags.y < 0.5) {
-    return 0.0;
+`);
   }
+  if (config.lightmap && config.radiosity) {
+    parts.push(/* wgsl */ `
+fn materialRadioAt(worldXY : vec2f) -> f32 {
   return materialSampleMap(radioMap, materialPlotUV(worldXY), material.maps.zw);
 }
-
-// Light mix: keep direct light at full strength and give radiosity extra
-// power (normalised to the same light units via the gain, then boosted).
-// When radiosity is disabled, direct still carries the scene alone.
+`);
+  }
+  if (config.lightmap) {
+    const radioTerm = config.radiosity
+      ? `lbRaw * material.light.x * RADIOSITY_POWER + `
+      : "";
+    const lbLine = config.radiosity
+      ? `  let lbRaw = materialRadioAt(worldXY);\n`
+      : "";
+    parts.push(/* wgsl */ `
 const RADIOSITY_POWER : f32 = 1.0;
 
 fn materialCombineLight(ldNorm : f32, lbRaw : f32) -> f32 {
-  let radioOn = material.flags.y > 0.5;
-  let ld = select(0.0, ldNorm, material.flags.x > 0.5);
-  let lb = select(0.0, lbRaw * material.flags.w * RADIOSITY_POWER, radioOn);
-  return clamp(ld + lb + material.ambient.x, 0.0, 1.0);
+  return clamp(ldNorm + ${radioTerm}material.light.y, 0.0, 1.0);
 }
 
-// Combined ground light factor: full direct + boosted radiosity + ambient.
 fn materialGroundLight(worldXY : vec2f) -> f32 {
-  let ld = materialDirectAt(worldXY) * material.flags.w;
-  let lb = materialRadioAt(worldXY);
-  return materialCombineLight(ld, lb);
+  let ldNorm = materialDirectAt(worldXY) * material.light.x;
+${lbLine}  return materialCombineLight(ldNorm, ${config.radiosity ? "lbRaw" : "0.0"});
 }
+`);
+  }
 
-// PBR surface sample from the three 48×48 SVG-generated arrays.
+  if (config.textures) {
+    parts.push(/* wgsl */ `
 struct PbrSurface {
   albedo : vec3f,
   normal : vec3f,
@@ -143,9 +160,6 @@ struct PbrSurface {
 };
 
 fn materialSamplePbr(uv : vec2f, layer : i32) -> PbrSurface {
-  if (material.flags.z < 0.5) {
-    return PbrSurface(vec3f(1.0), vec3f(0.5, 0.5, 1.0), 0.65);
-  }
   let idx = clamp(layer, 0, 9);
   let albedo = textureSampleLevel(albedoArray, materialSamp, uv, idx, 0.0).rgb;
   let normal = textureSampleLevel(normalArray, materialSamp, uv, idx, 0.0).rgb;
@@ -171,13 +185,15 @@ fn materialTangentNormal(worldPos : vec3f, uv : vec2f,
   let ts = normalize(mapN * 2.0 - vec3f(1.0));
   return normalize(t * ts.x + b * ts.y + n * ts.z);
 }
+`);
+  }
 
+  parts.push(/* wgsl */ `
 // Specular sun reflection into the orthographic camera — strongest on
 // roofs/slopes, gated by direct sun visibility. Roughness controls the
 // highlight width/strength; roof reflections are broken up by a fine
 // noise grain and carry a thin sunlit dust sheen.
 fn materialRoofGrain(worldXY : vec2f, uv : vec2f) -> f32 {
-  // explicit LOD: safe in the non-uniform roof/visibility branches
   let g1 = textureSampleLevel(noiseTex, noiseSamp, worldXY * 0.31 + uv * 3.7, 0.0).g;
   let g2 = textureSampleLevel(noiseTex, noiseSamp, worldXY * 1.73 - uv * 5.3, 0.0).b;
   return clamp(0.55 * g1 + 0.45 * g2, 0.0, 1.0);
@@ -220,4 +236,8 @@ fn materialSpecular(n : vec3f, visibility : f32,
   let spec = materialSpecularGlare(n, visibility, worldXY, uv, roughness);
   return spec + mix(vec3f(1.0), tint, 0.35) * dust;
 }
-`;
+`);
+  return parts.join("");
+}
+
+export const WGSL_MATERIAL = wgslMaterial(DEFAULT_CONFIG);

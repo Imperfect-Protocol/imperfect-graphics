@@ -8,4 +8,5 @@ export { createSampler, DEFAULT_SAMPLER } from "./sampler";
 export type { SamplerOptions } from "./sampler";
 export { Material } from "./material";
 export type { MaterialOptions } from "./material";
-export { WGSL_MATERIAL } from "./material-wgsl";
+export { WGSL_MATERIAL, wgslMaterial } from "./material-wgsl";
+export type { MaterialShaderConfig } from "./material-wgsl";

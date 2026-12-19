@@ -228,7 +228,7 @@ export interface WgpuRenderPipelineDescriptor {
     entryPoint: string;
     buffers?: WgpuVertexBufferLayout[];
   };
-  fragment: {
+  fragment?: {
     module: WgpuShaderModule;
     entryPoint: string;
     targets: WgpuColorTargetState[];

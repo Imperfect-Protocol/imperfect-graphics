@@ -33,8 +33,9 @@ export { BUF, STAGE, TEXU } from "./types";
 export type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCanvasContext,
   WgpuCanvasElement, WgpuCommandEncoder, WgpuComputePipeline, WgpuDevice,
-  WgpuExternalImage, WgpuQueue, WgpuRenderPassEncoder, WgpuRenderPipeline,
-  WgpuSampler, WgpuTexture, WgpuTextureView, WgpuTextureViewDescriptor,
+  WgpuExternalImage, WgpuPipelineLayout, WgpuQueue, WgpuRenderPassEncoder,
+  WgpuRenderPipeline, WgpuSampler, WgpuTexture, WgpuTextureView,
+  WgpuTextureViewDescriptor,
 } from "./types";
 export {
   DEFAULT_TIME_OF_DAY, GROUND_GRADE, SKY_MOODS,
@@ -42,12 +43,12 @@ export {
 export type { SkyMood, TimeOfDay } from "./renderer/time-of-day";
 export {
   Texture, TextureArray, TextureCache, Material, createSampler, DEFAULT_SAMPLER,
-  WGSL_MATERIAL,
+  WGSL_MATERIAL, wgslMaterial,
 } from "./textures/index";
 export type {
   TextureRasterizer, TextureCreateOptions, TextureFromImageOptions,
   SVGTextureOptions, TextureArrayCreateOptions, TextureArrayFromImagesOptions,
-  SVGArrayOptions, SamplerOptions, MaterialOptions,
+  SVGArrayOptions, SamplerOptions, MaterialOptions, MaterialShaderConfig,
 } from "./textures/index";
 export {
   LightMapBaker, LightMapTexture,
