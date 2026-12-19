@@ -24,7 +24,7 @@ import { Light } from "../scene/light";
 import { Scene } from "../scene/scene";
 import { SkyClump } from "../scene/sky-clump";
 import type {
-  WgpuCanvasContext, WgpuTexture, WgpuTextureView,
+  WgpuCanvasContext, WgpuCanvasElement, WgpuTexture, WgpuTextureView,
 } from "../types";
 import { BUF, STAGE, TEXU } from "../types";
 import type { RenderFeatures } from "./features";
@@ -92,7 +92,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private exposure = 1.0;
 
   private constructor(private readonly gpu: GpuDevice,
-                       private readonly canvas: HTMLCanvasElement,
+                       private readonly canvas: WgpuCanvasElement,
                        private readonly context: WgpuCanvasContext,
                        private readonly format: string,
                        world: WorldTextures) {
@@ -168,7 +168,7 @@ export class GpuWorldRenderer implements WorldRenderer {
    *  keeps the CPU path. Never throws. A `shared` device (another
    *  renderer's, e.g. the side viewports') is reused instead of
    *  acquiring a new one: one device, many canvases. */
-  static async create(canvas: HTMLCanvasElement | null,
+  static async create(canvas: WgpuCanvasElement | null,
                       world: WorldTextures,
                       shared?: GpuDevice | null):
     Promise<GpuWorldRenderer | null> {
@@ -181,9 +181,7 @@ export class GpuWorldRenderer implements WorldRenderer {
     if (gpu === null) {
       return null;
     }
-    const context = (canvas as unknown as
-      { getContext(kind: "webgpu"): WgpuCanvasContext | null })
-      .getContext("webgpu");
+    const context = canvas.getContext("webgpu");
     if (context === null) {
       return null;
     }

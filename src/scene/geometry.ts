@@ -55,4 +55,14 @@ export class Geometry {
   attributes(): { shaderLocation: number; offset: number; format: string }[] {
     return this.vertices.attributes();
   }
+
+  /** The interleaved vertex data (CPU-side bakers read this). */
+  vertexData(): Float32Array {
+    return this.vertices.data();
+  }
+
+  /** The index list, when this geometry is indexed. */
+  indicesOf(): readonly number[] | undefined {
+    return this.indices;
+  }
 }

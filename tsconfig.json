@@ -8,7 +8,7 @@
     "noEmit": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "types": ["@webgpu/types"]
+    "types": []
   },
   "include": ["src/**/*.ts"]
 }

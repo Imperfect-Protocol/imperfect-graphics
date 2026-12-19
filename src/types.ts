@@ -34,6 +34,7 @@ export const TEXU = {
   COPY_SRC: 0x01,
   COPY_DST: 0x02,
   TEXTURE_BINDING: 0x04,
+  STORAGE_BINDING: 0x08,
   RENDER_ATTACHMENT: 0x10,
 } as const;
 
@@ -64,15 +65,24 @@ export interface WgpuDevice {
     mappedAtCreation?: boolean;
   }): WgpuBuffer;
   createTexture(descriptor: {
-    size: { width: number; height: number };
+    size: { width: number; height: number; depthOrArrayLayers?: number };
     format: string;
     usage: number;
+    dimension?: string;
+    mipLevelCount?: number;
+    sampleCount?: number;
   }): WgpuTexture;
   createSampler(descriptor: {
     addressModeU?: string;
     addressModeV?: string;
+    addressModeW?: string;
     magFilter?: string;
     minFilter?: string;
+    mipmapFilter?: string;
+    lodMinClamp?: number;
+    lodMaxClamp?: number;
+    maxAnisotropy?: number;
+    compare?: string;
   }): WgpuSampler;
   createBindGroupLayout(descriptor: {
     entries: WgpuBindGroupLayoutEntry[];
@@ -93,9 +103,38 @@ export interface WgpuDevice {
   destroy(): void;
 }
 
+/** A browser image source accepted by copyExternalImageToTexture
+ *  (HTMLCanvasElement, ImageBitmap, HTMLImageElement, OffscreenCanvas …).
+ *  Structural on purpose: the library never names DOM types. */
+export type WgpuExternalImage = object;
+
 export interface WgpuQueue {
   writeBuffer(buffer: WgpuBuffer, bufferOffset: number,
               data: ArrayBufferView): void;
+  writeTexture(
+    destination: {
+      texture: WgpuTexture;
+      mipLevel?: number;
+      origin?: { x?: number; y?: number; z?: number };
+      aspect?: string;
+    },
+    data: ArrayBufferView | ArrayBuffer,
+    dataLayout: { offset?: number; bytesPerRow?: number; rowsPerImage?: number },
+    size: { width: number; height: number; depthOrArrayLayers?: number },
+  ): void;
+  copyExternalImageToTexture(
+    source: { source: WgpuExternalImage; origin?: { x?: number; y?: number };
+              flipY?: boolean; premultipliedAlpha?: boolean },
+    destination: {
+      texture: WgpuTexture;
+      mipLevel?: number;
+      origin?: { x?: number; y?: number; z?: number };
+      aspect?: string;
+      colorSpace?: string;
+      premultipliedAlpha?: boolean;
+    },
+    copySize: { width: number; height: number; depthOrArrayLayers?: number },
+  ): void;
   submit(commandBuffers: WgpuCommandBuffer[]): void;
 }
 
@@ -111,8 +150,18 @@ export interface WgpuBuffer {
 
 // --- textures ---------------------------------------------------------
 
+export interface WgpuTextureViewDescriptor {
+  format?: string;
+  dimension?: string;
+  aspect?: string;
+  baseMipLevel?: number;
+  mipLevelCount?: number;
+  baseArrayLayer?: number;
+  arrayLayerCount?: number;
+}
+
 export interface WgpuTexture {
-  createView(): WgpuTextureView;
+  createView(descriptor?: WgpuTextureViewDescriptor): WgpuTextureView;
   destroy(): void;
 }
 
@@ -129,10 +178,10 @@ export interface WgpuBindGroupLayoutEntry {
   binding: number;
   visibility: number;
   buffer?: { type: string };
-  texture?: { sampleType: string };
+  texture?: { sampleType: string; viewDimension?: string };
   sampler?: { type: string };
-  /** Non-zero only for storage-texture bindings (unused today). */
-  storageTexture?: { access: string; format: string };
+  /** Non-zero only for storage-texture bindings. */
+  storageTexture?: { access: string; format: string; viewDimension?: string };
 }
 
 export interface WgpuBindGroupEntry {
@@ -179,7 +228,7 @@ export interface WgpuRenderPipelineDescriptor {
     entryPoint: string;
     buffers?: WgpuVertexBufferLayout[];
   };
-  fragment: {
+  fragment?: {
     module: WgpuShaderModule;
     entryPoint: string;
     targets: WgpuColorTargetState[];
@@ -211,7 +260,7 @@ export interface WgpuRenderPassEncoder {
   setVertexBuffer(slot: number, buffer: WgpuBuffer, offset?: number): void;
   setIndexBuffer(buffer: WgpuBuffer, format: string): void;
   draw(vertexCount: number, instanceCount?: number): void;
-  drawIndexed(indexCount: number, instanceCount?: number): void;
+  drawIndexed(indexCount: number, instanceCount?: number, firstIndex?: number): void;
   end(): void;
 }
 
@@ -254,6 +303,15 @@ export interface WgpuCanvasContext {
 
 export interface WgpuCanvas {
   getContext(kind: "webgpu"): WgpuCanvasContext | null;
+}
+
+/** The extra surface a renderer needs from a canvas, structurally — no
+ *  DOM lib required (the app passes a real HTMLCanvasElement). */
+export interface WgpuCanvasElement extends WgpuCanvas {
+  readonly clientWidth: number;
+  readonly clientHeight: number;
+  width: number;
+  height: number;
 }
 
 /** The `navigator.gpu` entry point, as a structural type. */

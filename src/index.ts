@@ -8,6 +8,8 @@
  */
 export { GpuDevice } from "./core/gpu-device";
 export { FrameRecord, GpuBuffer, KernelQueue } from "./core/kernel-queue";
+export { BakeQueue } from "./core/bake-queue";
+export type { BakeJob } from "./core/bake-queue";
 export { WGSL_COMMON, hash01v } from "./core/wgsl";
 export type { RenderFeatures } from "./renderer/features";
 export { DEFAULT_FEATURES } from "./renderer/features";
@@ -23,15 +25,35 @@ export { SkyClump } from "./scene/sky-clump";
 export { Light } from "./scene/light";
 export { Geometry } from "./scene/geometry";
 export { Vertices } from "./scene/vertices";
+export type { VertexChannel } from "./scene/vertices";
 export { QuadGeometry } from "./geometries/quad";
 export { BoxGeometry } from "./geometries/box";
+export { ConeGeometry } from "./geometries/cone";
 export { BUF, STAGE, TEXU } from "./types";
 export type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCanvasContext,
-  WgpuCommandEncoder, WgpuComputePipeline, WgpuDevice,
-  WgpuRenderPassEncoder, WgpuRenderPipeline, WgpuTexture, WgpuTextureView,
+  WgpuCanvasElement, WgpuCommandEncoder, WgpuComputePipeline, WgpuDevice,
+  WgpuExternalImage, WgpuPipelineLayout, WgpuQueue, WgpuRenderPassEncoder,
+  WgpuRenderPipeline, WgpuSampler, WgpuTexture, WgpuTextureView,
+  WgpuTextureViewDescriptor,
 } from "./types";
 export {
   DEFAULT_TIME_OF_DAY, GROUND_GRADE, SKY_MOODS,
 } from "./renderer/time-of-day";
 export type { SkyMood, TimeOfDay } from "./renderer/time-of-day";
+export {
+  Texture, TextureArray, TextureCache, Material, createSampler, DEFAULT_SAMPLER,
+  WGSL_MATERIAL, wgslMaterial,
+} from "./textures/index";
+export type {
+  TextureRasterizer, TextureCreateOptions, TextureFromImageOptions,
+  SVGTextureOptions, TextureArrayCreateOptions, TextureArrayFromImagesOptions,
+  SVGArrayOptions, SamplerOptions, MaterialOptions, MaterialShaderConfig,
+} from "./textures/index";
+export {
+  LightMapBaker, LightMapTexture,
+} from "./bake/light-map-baker";
+export type {
+  LightMapMesh, LightMapObb, LightMapBakeInput, RadiosityBakeInput,
+} from "./bake/light-map-baker";
+export { frustumPlanes, sphereCulled } from "./util/intersect";
