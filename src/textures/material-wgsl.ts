@@ -29,6 +29,8 @@ export interface MaterialShaderConfig {
   kernelSize: 1 | 3 | 5;
   featureMap?: boolean;
   materialCount?: number;
+  /** Per-material specular strength 0..1 (0 = matte, no glare). */
+  specularMask?: readonly number[];
 }
 
 const DEFAULT_CONFIG: MaterialShaderConfig = {
@@ -79,6 +81,9 @@ ${lines}
 export function wgslMaterial(config: MaterialShaderConfig = DEFAULT_CONFIG): string {
   const materialCount = Math.max(1, config.materialCount ?? 10);
   const featureOn = config.featureMap !== false;
+  const specularMask = Array.from({ length: materialCount }, (_, i) =>
+    Math.max(0, Math.min(1, config.specularMask?.[i] ?? 1)).toFixed(3),
+  );
   const parts: string[] = [];
   parts.push(/* wgsl */ `
 struct MaterialParams {
@@ -147,6 +152,11 @@ fn materialSelfShadow(worldPos : vec3f, n : vec3f) -> f32 {
     + 2.0 * materialShadowTap(px, dims, 0, 1, z)
     + materialShadowTap(px, dims, 1, 1, z);
   return lit / 16.0;
+}
+
+fn materialSpecularMask(layer : i32) -> f32 {
+  var masks = array<f32, ${materialCount}>(${specularMask.join(", ")});
+  return masks[clamp(layer, 0, ${materialCount - 1})];
 }
 `);
 
@@ -218,6 +228,7 @@ struct PbrSurface {
   albedo : vec3f,
   normal : vec3f,
   roughness : f32,
+  layer : i32,
 };
 
 fn materialSamplePbr(uv : vec2f, screenPos : vec2f, layer : i32, worldXY : vec2f) -> PbrSurface {
@@ -230,7 +241,7 @@ fn materialSamplePbr(uv : vec2f, screenPos : vec2f, layer : i32, worldXY : vec2f
   let albedo = textureSampleLevel(albedoArray, materialSamp, uv, idx, lod).rgb;
   let normal = textureSampleLevel(normalArray, materialSamp, uv, idx, lod).rgb;
   let rough = textureSampleLevel(roughnessArray, materialSamp, uv, idx, lod).r;
-  return PbrSurface(albedo, normal, rough);
+  return PbrSurface(albedo, normal, rough, idx);
 }
 
 // Cotangent frame from world position + UV derivatives, then apply the
