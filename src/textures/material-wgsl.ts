@@ -27,6 +27,8 @@ export interface MaterialShaderConfig {
   radiosity: boolean;
   textures: boolean;
   kernelSize: 1 | 3 | 5;
+  featureMap?: boolean;
+  materialCount?: number;
 }
 
 const DEFAULT_CONFIG: MaterialShaderConfig = {
@@ -34,6 +36,8 @@ const DEFAULT_CONFIG: MaterialShaderConfig = {
   radiosity: true,
   textures: true,
   kernelSize: 5,
+  featureMap: true,
+  materialCount: 10,
 };
 
 /** Unrolled convolution over bilinear taps — only non-zero taps emitted. */
@@ -73,6 +77,8 @@ ${lines}
 }
 
 export function wgslMaterial(config: MaterialShaderConfig = DEFAULT_CONFIG): string {
+  const materialCount = Math.max(1, config.materialCount ?? 10);
+  const featureOn = config.featureMap !== false;
   const parts: string[] = [];
   parts.push(/* wgsl */ `
 struct MaterialParams {
@@ -92,6 +98,9 @@ struct MaterialParams {
 @group(1) @binding(6) var<uniform> material : MaterialParams;
 @group(1) @binding(7) var shadowMap : texture_2d<f32>;
 @group(1) @binding(8) var<uniform> shadowVP : mat4x4f;
+@group(1) @binding(9) var featureScreen : texture_2d<f32>;
+@group(1) @binding(10) var featureArray : texture_2d_array<f32>;
+@group(1) @binding(11) var featureSamp : sampler;
 
 fn materialPlotUV(worldXY : vec2f) -> vec2f {
   return (worldXY - material.plot.xy) / max(material.plot.zw, vec2f(1e-4));
@@ -211,8 +220,12 @@ struct PbrSurface {
   roughness : f32,
 };
 
-fn materialSamplePbr(uv : vec2f, layer : i32, worldXY : vec2f) -> PbrSurface {
-  let idx = clamp(layer, 0, 9);
+fn materialSamplePbr(uv : vec2f, screenPos : vec2f, layer : i32, worldXY : vec2f) -> PbrSurface {
+  let base = clamp(layer, 0, ${materialCount - 1});
+  ${featureOn ? `let dims = vec2i(i32(frame.up.w), i32(frame.fwd.w));
+  let px = clamp(vec2i(floor(screenPos)), vec2i(0), dims - vec2i(1));
+  let f = i32(round(textureLoad(featureScreen, px, 0).r * 255.0));
+  let idx = clamp(f, 0, ${materialCount - 1});` : `let idx = base;`}
   let lod = materialTextureLod(worldXY);
   let albedo = textureSampleLevel(albedoArray, materialSamp, uv, idx, lod).rgb;
   let normal = textureSampleLevel(normalArray, materialSamp, uv, idx, lod).rgb;
