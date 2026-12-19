@@ -10,7 +10,7 @@ import type { Aabb } from "../scene/clump";
 /** One view-projection matrix (column-major, as the Frame uniform
  *  carries it) unrolled into six frustum planes, each [x, y, z, w]
  *  with the plane's normal pointing INWARD (inside: dot ≥ 0). */
-export function frustumPlanes(vp: readonly number[]):
+export function frustumPlanes(vp: ArrayLike<number>):
     [number, number, number, number][] {
   // row r of M from column-major storage: m[r], m[4+r], m[8+r], m[12+r]
   const row = (r: number): [number, number, number, number] =>

@@ -87,6 +87,28 @@ export interface RadiosityBakeInput extends LightMapBakeInput {
   scale?: number;
 }
 
+/** Light maps keep a 3-level mip chain (full, half, quarter). */
+export const LIGHT_MAP_MIP_LEVELS = 3;
+
+const LIGHT_MIP_WGSL = /* wgsl */ `
+@group(0) @binding(0) var srcTex : texture_2d<f32>;
+@group(0) @binding(1) var dstTex : texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(8, 8)
+fn mipgen(@builtin(global_invocation_id) gid : vec3u) {
+  let dims = textureDimensions(dstTex);
+  if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+  let srcDims = vec2i(textureDimensions(srcTex));
+  let base = vec2i(gid.xy) * 2;
+  let c00 = textureLoad(srcTex, min(base + vec2i(0, 0), srcDims - 1), 0).r;
+  let c10 = textureLoad(srcTex, min(base + vec2i(1, 0), srcDims - 1), 0).r;
+  let c01 = textureLoad(srcTex, min(base + vec2i(0, 1), srcDims - 1), 0).r;
+  let c11 = textureLoad(srcTex, min(base + vec2i(1, 1), srcDims - 1), 0).r;
+  let avg = (c00 + c10 + c01 + c11) * 0.25;
+  textureStore(dstTex, vec2i(gid.xy), vec4f(avg, 0.0, 0.0, 1.0));
+}
+`;
+
 /** A baked r32float light map: GPU texture + view + size. */
 export class LightMapTexture {
   constructor(
@@ -546,6 +568,8 @@ export class LightMapBaker {
   private readonly directPipeline: WgpuComputePipeline;
   private readonly radioPipeline: WgpuComputePipeline;
   private readonly clearPipeline: WgpuComputePipeline;
+  private readonly mipLayout: WgpuBindGroupLayout;
+  private readonly mipPipeline: WgpuComputePipeline;
 
   constructor(private readonly gpu: GpuDevice) {
     const dev = gpu.device;
@@ -599,6 +623,45 @@ export class LightMapBaker {
         entryPoint: "clearMap",
       },
     });
+    this.mipLayout = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: STAGE.COMPUTE,
+          texture: { sampleType: "unfilterable-float" } },
+        { binding: 1, visibility: STAGE.COMPUTE,
+          storageTexture: { access: "write-only", format: "r32float" } },
+      ],
+    });
+    this.mipPipeline = dev.createComputePipeline({
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.mipLayout] }),
+      compute: {
+        module: dev.createShaderModule({ code: LIGHT_MIP_WGSL }),
+        entryPoint: "mipgen",
+      },
+    });
+  }
+
+  /** Encode the 2×2 box-filter mip chain for a baked light map. */
+  private encodeMips(encoder: ReturnType<GpuDevice["device"]["createCommandEncoder"]>,
+                     raw: WgpuTexture, width: number, height: number): void {
+    const dev = this.gpu.device;
+    for (let level = 1; level < LIGHT_MAP_MIP_LEVELS; level++) {
+      const w = Math.max(1, width >> level);
+      const h = Math.max(1, height >> level);
+      const srcView = raw.createView({ baseMipLevel: level - 1, mipLevelCount: 1 });
+      const dstView = raw.createView({ baseMipLevel: level, mipLevelCount: 1 });
+      const group = dev.createBindGroup({
+        layout: this.mipLayout,
+        entries: [
+          { binding: 0, resource: srcView },
+          { binding: 1, resource: dstView },
+        ],
+      });
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.mipPipeline);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1);
+      pass.end();
+    }
   }
 
   /** Bake the direct directional light map (r32float, on demand). */
@@ -611,15 +674,16 @@ export class LightMapBaker {
       size: { width, height },
       format: "r32float",
       usage: TEXU.TEXTURE_BINDING | TEXU.STORAGE_BINDING | TEXU.COPY_SRC,
+      mipLevelCount: LIGHT_MAP_MIP_LEVELS,
     });
-    const view = tex.createView();
+    const storageView = tex.createView({ baseMipLevel: 0, mipLevelCount: 1 });
     const group: WgpuBindGroup = this.gpu.device.createBindGroup({
       layout: this.directLayout,
       entries: [
         { binding: 0, resource: { buffer: prepared.uniform.raw } },
         { binding: 1, resource: { buffer: prepared.mesh.raw } },
         { binding: 2, resource: { buffer: prepared.obbs.raw } },
-        { binding: 3, resource: view },
+        { binding: 3, resource: storageView },
       ],
     });
     this.bakeQueue.run((encoder) => {
@@ -628,8 +692,9 @@ export class LightMapBaker {
       pass.setBindGroup(0, group);
       pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
       pass.end();
+      this.encodeMips(encoder, tex, width, height);
     });
-    return new LightMapTexture(width, height, "r32float", tex, view);
+    return new LightMapTexture(width, height, "r32float", tex, tex.createView());
   }
 
   /** Bake the lower-res radiosity bounce map with Jacobi ping-pong
@@ -641,13 +706,18 @@ export class LightMapBaker {
     const passes = Math.max(0, Math.floor(input.passes ?? 3));
     const prepared = this.prepare(input, width, height,
       input.reflectance ?? 0.35, input.sourceAlbedo ?? 0.7, input.scale ?? 1.0);
-    const makeTarget = (): { tex: WgpuTexture; view: WgpuTextureView } => {
+    const makeTarget = (): { tex: WgpuTexture; view: WgpuTextureView; full: WgpuTextureView } => {
       const tex = this.gpu.device.createTexture({
         size: { width, height },
         format: "r32float",
         usage: TEXU.TEXTURE_BINDING | TEXU.STORAGE_BINDING | TEXU.COPY_SRC,
+        mipLevelCount: LIGHT_MAP_MIP_LEVELS,
       });
-      return { tex, view: tex.createView() };
+      return {
+        tex,
+        view: tex.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
+        full: tex.createView(),
+      };
     };
     const a = makeTarget();
     const b = makeTarget();
@@ -695,8 +765,9 @@ export class LightMapBaker {
         read = write;
         write = tmp;
       }
+      this.encodeMips(encoder, read.tex, width, height);
     });
-    return new LightMapTexture(width, height, "r32float", read.tex, read.view);
+    return new LightMapTexture(width, height, "r32float", read.tex, read.full);
   }
 
   /** Upload the mesh/OBB/uniform resources shared by both kernels. */

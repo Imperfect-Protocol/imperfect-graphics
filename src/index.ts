@@ -56,3 +56,4 @@ export {
 export type {
   LightMapMesh, LightMapObb, LightMapBakeInput, RadiosityBakeInput,
 } from "./bake/light-map-baker";
+export { frustumPlanes, sphereCulled } from "./util/intersect";

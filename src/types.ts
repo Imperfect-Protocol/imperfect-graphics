@@ -180,8 +180,8 @@ export interface WgpuBindGroupLayoutEntry {
   buffer?: { type: string };
   texture?: { sampleType: string; viewDimension?: string };
   sampler?: { type: string };
-  /** Non-zero only for storage-texture bindings (unused today). */
-  storageTexture?: { access: string; format: string };
+  /** Non-zero only for storage-texture bindings. */
+  storageTexture?: { access: string; format: string; viewDimension?: string };
 }
 
 export interface WgpuBindGroupEntry {
@@ -260,7 +260,7 @@ export interface WgpuRenderPassEncoder {
   setVertexBuffer(slot: number, buffer: WgpuBuffer, offset?: number): void;
   setIndexBuffer(buffer: WgpuBuffer, format: string): void;
   draw(vertexCount: number, instanceCount?: number): void;
-  drawIndexed(indexCount: number, instanceCount?: number): void;
+  drawIndexed(indexCount: number, instanceCount?: number, firstIndex?: number): void;
   end(): void;
 }
 

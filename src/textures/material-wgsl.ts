@@ -40,8 +40,8 @@ const DEFAULT_CONFIG: MaterialShaderConfig = {
 function kernelCode(size: 1 | 3 | 5): string {
   if (size === 1) {
     return /* wgsl */ `
-fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
-  return materialSampleBilinear(tex, uv, dims);
+fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f, lod : f32) -> f32 {
+  return materialSampleBilinear(tex, uv, dims, lod);
 }
 `;
   }
@@ -60,10 +60,10 @@ fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
       ];
   const sum = taps.reduce((n, [, , w]) => n + w, 0);
   const lines = taps.map(([dx, dy, w]) =>
-    `  sum = sum + ${w.toFixed(1)} * materialSampleBilinear(tex, uv + vec2f(${dx.toFixed(1)}, ${dy.toFixed(1)}) * stepUV, dims);`,
+    `  sum = sum + ${w.toFixed(1)} * materialSampleBilinear(tex, uv + vec2f(${dx.toFixed(1)}, ${dy.toFixed(1)}) * stepUV, dims, lod);`,
   ).join("\n");
   return /* wgsl */ `
-fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
+fn materialSampleMap(tex : texture_2d<f32>, uv : vec2f, dims : vec2f, lod : f32) -> f32 {
   let stepUV = vec2f(1.0) / max(dims, vec2f(1.0));
   var sum = 0.0;
 ${lines}
@@ -99,34 +99,54 @@ fn materialInPlot(worldXY : vec2f) -> bool {
   let uv = materialPlotUV(worldXY);
   return uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0;
 }
+
+// 3-level mip LOD: 0 near the camera focus, 2 at the visibility edge.
+fn materialTextureLod(worldXY : vec2f) -> f32 {
+  let d = distance(worldXY, frame.camPos.yz);
+  return clamp((d / max(material.range.x, 1.0)) * 2.0, 0.0, 2.0);
+}
 `);
 
   if (config.lightmap) {
     parts.push(/* wgsl */ `
 // r32float is unfilterable in core WebGPU: manual bilinear via textureLoad.
-fn materialSampleBilinear(tex : texture_2d<f32>, uv : vec2f, dims : vec2f) -> f32 {
-  let p = uv * dims - vec2f(0.5);
+fn materialSampleLevel(tex : texture_2d<f32>, uv : vec2f, dims : vec2f, level : i32) -> f32 {
+  let shift : i32 = 1 << u32(level);
+  let ldims = max(vec2i(i32(dims.x) / shift, i32(dims.y) / shift), vec2i(1));
+  let p = uv * vec2f(ldims) - vec2f(0.5);
   let i = floor(p);
   let f = p - i;
-  let maxI = vec2i(dims) - vec2i(1);
+  let maxI = ldims - vec2i(1);
   let i0 = clamp(vec2i(i), vec2i(0), maxI);
   let i1 = clamp(vec2i(i) + vec2i(1), vec2i(0), maxI);
-  let a = textureLoad(tex, i0, 0).r;
-  let b = textureLoad(tex, vec2i(i1.x, i0.y), 0).r;
-  let c = textureLoad(tex, vec2i(i0.x, i1.y), 0).r;
-  let d = textureLoad(tex, i1, 0).r;
+  let a = textureLoad(tex, i0, level).r;
+  let b = textureLoad(tex, vec2i(i1.x, i0.y), level).r;
+  let c = textureLoad(tex, vec2i(i0.x, i1.y), level).r;
+  let d = textureLoad(tex, i1, level).r;
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Trilinear sample across the light map's 3 mip levels.
+fn materialSampleBilinear(tex : texture_2d<f32>, uv : vec2f, dims : vec2f, lod : f32) -> f32 {
+  let l = clamp(lod, 0.0, 2.0);
+  let l0 = i32(floor(l));
+  let l1 = min(l0 + 1, 2);
+  let a = materialSampleLevel(tex, uv, dims, l0);
+  let b = materialSampleLevel(tex, uv, dims, l1);
+  return mix(a, b, l - f32(l0));
 }
 ${kernelCode(config.kernelSize)}
 fn materialDirectAt(worldXY : vec2f) -> f32 {
-  return materialSampleMap(directMap, materialPlotUV(worldXY), material.maps.xy);
+  let lod = materialTextureLod(worldXY);
+  return materialSampleMap(directMap, materialPlotUV(worldXY), material.maps.xy, lod);
 }
 `);
   }
   if (config.lightmap && config.radiosity) {
     parts.push(/* wgsl */ `
 fn materialRadioAt(worldXY : vec2f) -> f32 {
-  return materialSampleMap(radioMap, materialPlotUV(worldXY), material.maps.zw);
+  let lod = materialTextureLod(worldXY);
+  return materialSampleMap(radioMap, materialPlotUV(worldXY), material.maps.zw, lod);
 }
 `);
   }
@@ -157,11 +177,12 @@ struct PbrSurface {
   roughness : f32,
 };
 
-fn materialSamplePbr(uv : vec2f, layer : i32) -> PbrSurface {
+fn materialSamplePbr(uv : vec2f, layer : i32, worldXY : vec2f) -> PbrSurface {
   let idx = clamp(layer, 0, 9);
-  let albedo = textureSampleLevel(albedoArray, materialSamp, uv, idx, 0.0).rgb;
-  let normal = textureSampleLevel(normalArray, materialSamp, uv, idx, 0.0).rgb;
-  let rough = textureSampleLevel(roughnessArray, materialSamp, uv, idx, 0.0).r;
+  let lod = materialTextureLod(worldXY);
+  let albedo = textureSampleLevel(albedoArray, materialSamp, uv, idx, lod).rgb;
+  let normal = textureSampleLevel(normalArray, materialSamp, uv, idx, lod).rgb;
+  let rough = textureSampleLevel(roughnessArray, materialSamp, uv, idx, lod).r;
   return PbrSurface(albedo, normal, rough);
 }
 

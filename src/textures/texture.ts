@@ -43,6 +43,27 @@ export interface SVGTextureOptions extends TextureFromImageOptions {
   rasterizer: TextureRasterizer;
 }
 
+const MIPGEN_ARRAY_WGSL = (format: string, layers: number): string => /* wgsl */ `
+@group(0) @binding(0) var srcTex : texture_2d_array<f32>;
+@group(0) @binding(1) var dstTex : texture_storage_2d_array<${format}, write>;
+
+@compute @workgroup_size(8, 8)
+fn mipgen(@builtin(global_invocation_id) gid : vec3u) {
+  let dims = textureDimensions(dstTex);
+  if (gid.x >= dims.x || gid.y >= dims.y || gid.z >= ${layers}u) {
+    return;
+  }
+  let srcDims = vec2i(textureDimensions(srcTex));
+  let base = vec2i(gid.xy) * 2;
+  let layer = i32(gid.z);
+  let c00 = textureLoad(srcTex, min(base + vec2i(0, 0), srcDims - 1), layer, 0);
+  let c10 = textureLoad(srcTex, min(base + vec2i(1, 0), srcDims - 1), layer, 0);
+  let c01 = textureLoad(srcTex, min(base + vec2i(0, 1), srcDims - 1), layer, 0);
+  let c11 = textureLoad(srcTex, min(base + vec2i(1, 1), srcDims - 1), layer, 0);
+  textureStore(dstTex, vec2i(gid.xy), layer, (c00 + c10 + c01 + c11) * 0.25);
+}
+`;
+
 const MIPGEN_WGSL = (format: string): string => /* wgsl */ `
 @group(0) @binding(0) var srcTex : texture_2d<f32>;
 @group(0) @binding(1) var dstTex : texture_storage_2d<${format}, write>;
@@ -204,6 +225,49 @@ function generateMipmaps(gpu: GpuDevice, raw: WgpuTexture,
   gpu.queue.submit([encoder.finish()]);
 }
 
+/** One-shot mip chain for a texture array: each level averages the
+ *  previous level's 2×2 texels per layer. */
+function generateArrayMipmaps(gpu: GpuDevice, raw: WgpuTexture,
+                              format: string, width: number, height: number,
+                              layers: number, mipLevelCount: number): void {
+  const dev = gpu.device;
+  const layout = dev.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: 0x4,
+        texture: { sampleType: "float", viewDimension: "2d-array" } },
+      { binding: 1, visibility: 0x4,
+        storageTexture: { access: "write-only", format, viewDimension: "2d-array" } },
+    ],
+  });
+  const pipeline: WgpuComputePipeline = dev.createComputePipeline({
+    layout: dev.createPipelineLayout({ bindGroupLayouts: [layout] }),
+    compute: {
+      module: dev.createShaderModule({ code: MIPGEN_ARRAY_WGSL(format, layers) }),
+      entryPoint: "mipgen",
+    },
+  });
+  const encoder = dev.createCommandEncoder();
+  for (let level = 1; level < mipLevelCount; level++) {
+    const w = Math.max(1, width >> level);
+    const h = Math.max(1, height >> level);
+    const srcView = raw.createView({ baseMipLevel: level - 1, mipLevelCount: 1 });
+    const dstView = raw.createView({ baseMipLevel: level, mipLevelCount: 1 });
+    const group: WgpuBindGroup = dev.createBindGroup({
+      layout,
+      entries: [
+        { binding: 0, resource: srcView },
+        { binding: 1, resource: dstView },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), layers);
+    pass.end();
+  }
+  gpu.queue.submit([encoder.finish()]);
+}
+
 function bytesPerPixel(format: string): number {
   if (format === "r32float" || format === "r32uint" || format === "r32sint") return 4;
   if (format === "rgba8unorm" || format === "rgba8unorm-srgb" || format === "bgra8unorm") return 4;
@@ -232,6 +296,7 @@ export interface TextureArrayCreateOptions {
   layers: number;
   format?: string;
   usage?: number;
+  mipLevelCount?: number;
   sampler?: SamplerOptions;
 }
 
@@ -239,6 +304,8 @@ export interface TextureArrayFromImagesOptions {
   format?: string;
   sampler?: SamplerOptions;
   flipY?: boolean;
+  /** Number of mip levels to generate after upload (1 = none). */
+  mipLevels?: number;
 }
 
 export interface SVGArrayOptions extends TextureArrayFromImagesOptions {
@@ -262,12 +329,14 @@ export class TextureArray {
 
   static create(gpu: GpuDevice, opts: TextureArrayCreateOptions): TextureArray {
     const format = opts.format ?? "rgba8unorm";
+    const mipLevelCount = Math.max(1, opts.mipLevelCount ?? 1);
     const usage = opts.usage ?? (TEXU.TEXTURE_BINDING | TEXU.COPY_DST);
     const raw = gpu.device.createTexture({
       size: { width: opts.width, height: opts.height, depthOrArrayLayers: opts.layers },
       format,
       usage,
       dimension: "2d",
+      mipLevelCount,
     });
     const view = raw.createView({ dimension: "2d-array" });
     const sampler = createSampler(gpu, opts.sampler);
@@ -280,12 +349,16 @@ export class TextureArray {
                     opts: TextureArrayFromImagesOptions = {}): TextureArray {
     const layers = Math.max(1, images.length);
     const format = opts.format ?? "rgba8unorm";
-    const usage = TEXU.TEXTURE_BINDING | TEXU.COPY_DST | TEXU.RENDER_ATTACHMENT;
+    const maxLevels = Math.floor(Math.log2(Math.max(1, width, height))) + 1;
+    const mipLevelCount = Math.min(maxLevels, Math.max(1, opts.mipLevels ?? 1));
+    const usage = TEXU.TEXTURE_BINDING | TEXU.COPY_DST | TEXU.RENDER_ATTACHMENT
+      | (mipLevelCount > 1 ? TEXU.STORAGE_BINDING : 0);
     const raw = gpu.device.createTexture({
       size: { width, height, depthOrArrayLayers: layers },
       format,
       usage,
       dimension: "2d",
+      mipLevelCount,
     });
     for (let layer = 0; layer < images.length; layer++) {
       gpu.queue.copyExternalImageToTexture(
@@ -293,6 +366,9 @@ export class TextureArray {
         { texture: raw, mipLevel: 0, origin: { x: 0, y: 0, z: layer } },
         { width, height, depthOrArrayLayers: 1 },
       );
+    }
+    if (mipLevelCount > 1) {
+      generateArrayMipmaps(gpu, raw, format, width, height, layers, mipLevelCount);
     }
     const view = raw.createView({ dimension: "2d-array" });
     const sampler = createSampler(gpu, opts.sampler);
