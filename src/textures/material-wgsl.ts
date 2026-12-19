@@ -16,7 +16,7 @@
  *
  * MaterialParams (96 bytes, 16-byte rows):
  *   plot  : x,y = world tile origin of UV (0,0); z,w = world extent
- *   light : x = light gain, y = ambient floor, z,w spare
+ *   light : x = light gain, y = ambient floor, z = radiosity power
  *   maps  : x,y = direct map width/height; z,w = radiosity width/height
  *   range : x = visibility radius tiles, y = haze start tiles, z,w spare
  *   extra : spare
@@ -132,14 +132,12 @@ fn materialRadioAt(worldXY : vec2f) -> f32 {
   }
   if (config.lightmap) {
     const radioTerm = config.radiosity
-      ? `lbRaw * material.light.x * RADIOSITY_POWER + `
+      ? `lbRaw * material.light.x * material.light.z + `
       : "";
     const lbLine = config.radiosity
       ? `  let lbRaw = materialRadioAt(worldXY);\n`
       : "";
     parts.push(/* wgsl */ `
-const RADIOSITY_POWER : f32 = 1.0;
-
 fn materialCombineLight(ldNorm : f32, lbRaw : f32) -> f32 {
   return clamp(ldNorm + ${radioTerm}material.light.y, 0.0, 1.0);
 }
