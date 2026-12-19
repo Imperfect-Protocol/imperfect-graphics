@@ -197,18 +197,10 @@ fn terrainHeight(xy : vec2f) -> f32 {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// Ray–OBB slab test in the box's local frame. skipInsideXY implements
-// the self-occlusion rule: a ground texel inside a building's footprint
-// is not shadowed by that building's own OBBs (the ground under a
-// building is hidden; building shaders sample this map for the
-// building-on-building shadow).
-fn obbIntersect(ro : vec3f, rd : vec3f, obb : Obb, skipInsideXY : bool) -> f32 {
-  // w lanes carry the owner footprint: center.w=minX, half.w=minY,
-  // ax.w=maxX, ay.w=maxY
-  if (skipInsideXY && ro.x >= obb.center.w && ro.x <= obb.ax.w
-      && ro.y >= obb.half.w && ro.y <= obb.ay.w) {
-    return -1.0;
-  }
+// Ray–OBB slab test in the box's local frame. Every OBB occludes,
+// including the owner's own parts, so ground at building contact is
+// shadowed instead of leaving a bright detached gap.
+fn obbIntersect(ro : vec3f, rd : vec3f, obb : Obb) -> f32 {
   let rel = ro - obb.center.xyz;
   let l = vec3f(dot(rel, obb.ax.xyz), dot(rel, obb.ay.xyz), dot(rel, obb.az.xyz));
   let d = vec3f(dot(rd, obb.ax.xyz), dot(rd, obb.ay.xyz), dot(rd, obb.az.xyz));
@@ -276,7 +268,7 @@ fn blocked(ro : vec3f, rd : vec3f) -> bool {
   let maxDist = u.opts.x;
   let count = obbs.count;
   for (var i = 0u; i < count; i++) {
-    let t = obbIntersect(ro, rd, obbs.items[i], true);
+    let t = obbIntersect(ro, rd, obbs.items[i]);
     if (t > 0.0 && t < maxDist) {
       return true;
     }
@@ -390,13 +382,7 @@ fn terrainHeight(xy : vec2f) -> f32 {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-fn obbIntersect(ro : vec3f, rd : vec3f, obb : Obb, skipInsideXY : bool) -> f32 {
-  // w lanes carry the owner footprint: center.w=minX, half.w=minY,
-  // ax.w=maxX, ay.w=maxY
-  if (skipInsideXY && ro.x >= obb.center.w && ro.x <= obb.ax.w
-      && ro.y >= obb.half.w && ro.y <= obb.ay.w) {
-    return -1.0;
-  }
+fn obbIntersect(ro : vec3f, rd : vec3f, obb : Obb) -> f32 {
   let rel = ro - obb.center.xyz;
   let l = vec3f(dot(rel, obb.ax.xyz), dot(rel, obb.ay.xyz), dot(rel, obb.az.xyz));
   let d = vec3f(dot(rd, obb.ax.xyz), dot(rd, obb.ay.xyz), dot(rd, obb.az.xyz));
@@ -450,7 +436,7 @@ fn traceFirst(ro : vec3f, rd : vec3f) -> FirstHit {
   let maxDist = u.opts.x;
   let count = obbs.count;
   for (var i = 0u; i < count; i++) {
-    let t = obbIntersect(ro, rd, obbs.items[i], true);
+    let t = obbIntersect(ro, rd, obbs.items[i]);
     if (t > 0.001 && t < best.t && t < maxDist) {
       let q = ro + rd * t;
       best = FirstHit(true, t, q, obbHitNormal(q, obbs.items[i]), false);
