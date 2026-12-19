@@ -91,6 +91,43 @@ export interface RadiosityBakeInput extends LightMapBakeInput {
 /** Light maps keep a 3-level mip chain (full, half, quarter). */
 export const LIGHT_MAP_MIP_LEVELS = 3;
 
+const SMOOTH7_WGSL = /* wgsl */ `
+@group(0) @binding(0) var srcTex : texture_2d<f32>;
+@group(0) @binding(1) var dstTex : texture_storage_2d<r32float, write>;
+
+// 7×7 log-normal ring kernel: radial weights follow a log-normal
+// distribution peaking around a ring of radius 3.
+fn ringWeight(dx : i32, dy : i32) -> f32 {
+  let r = sqrt(f32(dx * dx + dy * dy));
+  if (r < 1.5 || r > 3.5) { return 0.0; }
+  let lr = log(max(r, 0.001));
+  let d = lr - log(3.0);
+  return exp(-(d * d) / (2.0 * 0.30 * 0.30));
+}
+
+@compute @workgroup_size(8, 8)
+fn smooth7(@builtin(global_invocation_id) gid : vec3u) {
+  let dims = textureDimensions(dstTex);
+  if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+  let srcDims = vec2i(textureDimensions(srcTex));
+  let maxI = srcDims - vec2i(1);
+  let center = vec2i(gid.xy);
+  var sum = 0.0;
+  var total = 0.0;
+  for (var dy = -3; dy <= 3; dy++) {
+    for (var dx = -3; dx <= 3; dx++) {
+      let w = ringWeight(dx, dy);
+      if (w > 0.0) {
+        let c = clamp(center + vec2i(dx, dy), vec2i(0), maxI);
+        sum += textureLoad(srcTex, c, 0).r * w;
+        total += w;
+      }
+    }
+  }
+  textureStore(dstTex, center, vec4f(sum / max(total, 1.0), 0.0, 0.0, 1.0));
+}
+`;
+
 const LIGHT_MIP_WGSL = /* wgsl */ `
 @group(0) @binding(0) var srcTex : texture_2d<f32>;
 @group(0) @binding(1) var dstTex : texture_storage_2d<r32float, write>;
@@ -583,6 +620,7 @@ export class LightMapBaker {
   private readonly clearPipeline: WgpuComputePipeline;
   private readonly mipLayout: WgpuBindGroupLayout;
   private readonly mipPipeline: WgpuComputePipeline;
+  private readonly smoothPipeline: WgpuComputePipeline;
 
   constructor(private readonly gpu: GpuDevice) {
     const dev = gpu.device;
@@ -651,6 +689,41 @@ export class LightMapBaker {
         entryPoint: "mipgen",
       },
     });
+    this.smoothPipeline = dev.createComputePipeline({
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.mipLayout] }),
+      compute: {
+        module: dev.createShaderModule({ code: SMOOTH7_WGSL }),
+        entryPoint: "smooth7",
+      },
+    });
+  }
+
+  /** Encode a 7×7 log-normal ring-kernel smoothing pass into a fresh mip-chained map. */
+  private encodeSmooth7(encoder: ReturnType<GpuDevice["device"]["createCommandEncoder"]>,
+                        raw: WgpuTexture, width: number, height: number): WgpuTexture {
+    const dev = this.gpu.device;
+    const out = dev.createTexture({
+      size: { width, height },
+      format: "r32float",
+      usage: TEXU.TEXTURE_BINDING | TEXU.STORAGE_BINDING | TEXU.COPY_SRC,
+      mipLevelCount: LIGHT_MAP_MIP_LEVELS,
+    });
+    const srcView = raw.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+    const dstView = out.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+    const group = dev.createBindGroup({
+      layout: this.mipLayout,
+      entries: [
+        { binding: 0, resource: srcView },
+        { binding: 1, resource: dstView },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.smoothPipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
+    pass.end();
+    this.encodeMips(encoder, out, width, height);
+    return out;
   }
 
   /** Encode the 2×2 box-filter mip chain for a baked light map. */
@@ -699,15 +772,18 @@ export class LightMapBaker {
         { binding: 3, resource: storageView },
       ],
     });
+    let smoothTex: WgpuTexture | null = null;
     this.bakeQueue.run((encoder) => {
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.directPipeline);
       pass.setBindGroup(0, group);
       pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
       pass.end();
-      this.encodeMips(encoder, tex, width, height);
+      smoothTex = this.encodeSmooth7(encoder, tex, width, height);
     });
-    return new LightMapTexture(width, height, "r32float", tex, tex.createView());
+    tex.destroy();
+    const out = smoothTex!;
+    return new LightMapTexture(width, height, "r32float", out, out.createView());
   }
 
   /** Bake the lower-res radiosity bounce map with Jacobi ping-pong
@@ -760,6 +836,7 @@ export class LightMapBaker {
       radioGroups.set(key, group);
       return group;
     };
+    let smoothTex: WgpuTexture | null = null;
     this.bakeQueue.run((encoder) => {
       // zero the initial read map
       const clearPass = encoder.beginComputePass();
@@ -778,9 +855,12 @@ export class LightMapBaker {
         read = write;
         write = tmp;
       }
-      this.encodeMips(encoder, read.tex, width, height);
+      smoothTex = this.encodeSmooth7(encoder, read.tex, width, height);
     });
-    return new LightMapTexture(width, height, "r32float", read.tex, read.full);
+    a.tex.destroy();
+    b.tex.destroy();
+    const out = smoothTex!;
+    return new LightMapTexture(width, height, "r32float", out, out.createView());
   }
 
   /** Upload the mesh/OBB/uniform resources shared by both kernels. */
