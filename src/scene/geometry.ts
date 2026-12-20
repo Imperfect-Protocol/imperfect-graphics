@@ -5,7 +5,7 @@
  * lifetime-owned here, the renderer never manages them).
  */
 import type { GpuDevice } from "../core/gpu-device";
-import { GpuBuffer } from "../core/kernel-queue";
+import { GpuBuffer } from "../core/gpu-buffer";
 import { BUF } from "../types";
 import { Vertices } from "./vertices";
 
@@ -54,5 +54,15 @@ export class Geometry {
 
   attributes(): { shaderLocation: number; offset: number; format: string }[] {
     return this.vertices.attributes();
+  }
+
+  /** The interleaved vertex data (CPU-side bakers read this). */
+  vertexData(): Float32Array {
+    return this.vertices.data();
+  }
+
+  /** The index list, when this geometry is indexed. */
+  indicesOf(): readonly number[] | undefined {
+    return this.indices;
   }
 }

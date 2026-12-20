@@ -6,11 +6,18 @@
  */
 
 /** The vertex channel formats this pipeline uses. */
-export type VertexChannel = "position" | "normal";
+export type VertexChannel = "position" | "normal" | "uv";
 
 const CHANNEL_SLOTS: Readonly<Record<VertexChannel, number>> = {
   position: 3,
   normal: 3,
+  uv: 2,
+};
+
+const CHANNEL_FORMATS: Readonly<Record<VertexChannel, string>> = {
+  position: "float32x3",
+  normal: "float32x3",
+  uv: "float32x2",
 };
 
 /** An append-only vertex stream: per-channel arrays, frozen on
@@ -25,12 +32,7 @@ export class Vertices {
   push(...values: number[]): void {
     let slot = 0;
     for (const channel of this.layout) {
-      const width = CHANNEL_SLOTS[channel];
-      const store = this.storeOf(channel);
-      for (let w = 0; w < width; w++) {
-        store.push(values[slot + w] ?? 0.0);
-      }
-      slot += width;
+      slot = this.pushChannel(channel, values, slot);
     }
     this.count += 1;
   }
@@ -46,14 +48,8 @@ export class Vertices {
     const out = new Float32Array(this.count * width);
     let offset = 0;
     for (const channel of this.layout) {
-      const store = this.channels.get(channel)!;
-      const slots = CHANNEL_SLOTS[channel];
-      for (let v = 0; v < this.count; v++) {
-        for (let s = 0; s < slots; s++) {
-          out[v * width + offset + s] = store[v * slots + s];
-        }
-      }
-      offset += slots;
+      this.copyChannel(out, channel, width, offset);
+      offset += CHANNEL_SLOTS[channel];
     }
     return out;
   }
@@ -67,6 +63,11 @@ export class Vertices {
     return slots * 4;
   }
 
+  /** A copy of the frozen vertex data (for CPU-side bakers/tools). */
+  data(): Float32Array {
+    return this.interleaved();
+  }
+
   /** The attribute descriptors in vertex-buffer-layout order. */
   attributes(): { shaderLocation: number; offset: number; format: string }[] {
     const out: { shaderLocation: number; offset: number; format: string }[] = [];
@@ -75,11 +76,32 @@ export class Vertices {
       out.push({
         shaderLocation: out.length,
         offset,
-        format: "float32x3",
+        format: CHANNEL_FORMATS[channel],
       });
       offset += CHANNEL_SLOTS[channel] * 4;
     }
     return out;
+  }
+
+  private pushChannel(channel: VertexChannel, values: number[],
+                      slot: number): number {
+    const width = CHANNEL_SLOTS[channel];
+    const store = this.storeOf(channel);
+    for (let w = 0; w < width; w++) {
+      store.push(values[slot + w] ?? 0.0);
+    }
+    return slot + width;
+  }
+
+  private copyChannel(out: Float32Array, channel: VertexChannel,
+                      width: number, offset: number): void {
+    const store = this.channels.get(channel)!;
+    const slots = CHANNEL_SLOTS[channel];
+    for (let v = 0; v < this.count; v++) {
+      for (let s = 0; s < slots; s++) {
+        out[v * width + offset + s] = store[v * slots + s];
+      }
+    }
   }
 
   private storeOf(channel: VertexChannel): number[] {

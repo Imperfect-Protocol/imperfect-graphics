@@ -17,14 +17,7 @@ export class GpuDevice {
   private constructor(private readonly gpu: Wgpu,
                       private readonly adapter: WgpuAdapter,
                       readonly device: WgpuDevice) {
-    // the loss event is the pipeline's fallback trigger: mark, notify,
-    // and let every client pick its CPU path on the next frame
-    void device.lost.then(() => {
-      this.lostFlag = true;
-      for (const hook of this.lostHooks) {
-        hook();
-      }
-    });
+    this.watchLoss(device);
   }
 
   /** Acquire the device, or null when WebGPU is not available (the
@@ -35,15 +28,7 @@ export class GpuDevice {
       return null;
     }
     try {
-      const adapter = await gpu.requestAdapter();
-      if (adapter === null) {
-        return null;
-      }
-      const device = await adapter.requestDevice();
-      if (device === null) {
-        return null;
-      }
-      return new GpuDevice(gpu, adapter, device);
+      return await GpuDevice.acquire(gpu);
     } catch {
       return null;                    // any acquisition failure: CPU path
     }
@@ -65,5 +50,28 @@ export class GpuDevice {
 
   get queue(): WgpuDevice["queue"] {
     return this.device.queue;
+  }
+
+  private static async acquire(gpu: Wgpu): Promise<GpuDevice | null> {
+    const adapter = await gpu.requestAdapter();
+    if (adapter === null) {
+      return null;
+    }
+    const device = await adapter.requestDevice();
+    if (device === null) {
+      return null;
+    }
+    return new GpuDevice(gpu, adapter, device);
+  }
+
+  /** The loss event is the pipeline's fallback trigger: mark, notify,
+   *  and let every client pick its CPU path on the next frame. */
+  private watchLoss(device: WgpuDevice): void {
+    void device.lost.then(() => {
+      this.lostFlag = true;
+      for (const hook of this.lostHooks) {
+        hook();
+      }
+    });
   }
 }

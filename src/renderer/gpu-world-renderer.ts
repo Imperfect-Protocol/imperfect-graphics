@@ -14,73 +14,37 @@
  * `create` returns null and the cockpit keeps its CPU path.
  */
 import { GpuDevice } from "../core/gpu-device";
-import { FrameRecord, GpuBuffer, KernelQueue } from "../core/kernel-queue";
-import { hash01v } from "../core/wgsl";
+import { KernelQueue } from "../core/kernel-queue";
 import { FloraClump } from "../kernels/flora-instances";
 import { TerrainClump } from "../kernels/terrain-quads";
-import { TILE_PX, TileIndexMap } from "../kernels/tile-index";
+import { TileIndexMap } from "../kernels/tile-index";
 import type { ViewCamera } from "../scene/camera";
 import { Light } from "../scene/light";
 import { Scene } from "../scene/scene";
 import { SkyClump } from "../scene/sky-clump";
 import type {
-  WgpuCanvasContext, WgpuTexture, WgpuTextureView,
+  WgpuCanvasContext, WgpuCanvasElement, WgpuCommandEncoder,
 } from "../types";
-import { BUF, STAGE, TEXU } from "../types";
+import { DepthTarget } from "./depth-target";
 import type { RenderFeatures } from "./features";
 import { DEFAULT_FEATURES } from "./features";
+import { FrameUniform, type FrameUniformInput } from "./frame-uniform";
 import {
-  DEFAULT_TIME_OF_DAY, GROUND_GRADE, SKY_MOODS,
-  type SkyMood, type TimeOfDay,
+  DEFAULT_TIME_OF_DAY, SKY_MOODS, type SkyMood, type TimeOfDay,
 } from "./time-of-day";
-import { CRASH_FLOOR_EYE_M, type WorldRenderer } from "./world-renderer";
+import { WorldResources } from "./world-resources";
+import type { WorldTextures } from "./world-textures";
+import { type WorldRenderer } from "./world-renderer";
 
-/** The checker law's altitude rung (ground.ts's private twin). */
-const ALT_PER_LEVEL = 125.0 * 0.3048;
-const MIP_LEVELS = 6;
-/** The CPU path's draw distance — kept as the uniform's K. */
-const K = 24000.0;
-
-/** The world data the renderer uploads: the land-use plan's height
- *  and biome channels (land.ts owns their generation — the pipeline
- *  stays app-agnostic). */
-export interface WorldTextures {
-  heights: Float32Array;   // 512², metres above level 0
-  biomes: Uint8Array;      // 512², Biome values
-}
-
-/** Periodic value noise for the variation texture — land.ts's vnoise
- *  scheme (integer frequency wraps, so the texture tiles with its
- *  repeat address mode). */
-function vnoise(u: number, v: number, freq: number,
-                salt: number): number {
-  const gx = u * freq;
-  const gy = v * freq;
-  const x0 = Math.floor(gx);
-  const y0 = Math.floor(gy);
-  const smooth = (t: number): number =>
-    t * t * t * (t * (t * 6 - 15) + 10);
-  const fx = smooth(gx - x0);
-  const fy = smooth(gy - y0);
-  const wrap = (i: number): number => i - Math.floor(i / freq) * freq;
-  const n00 = hash01v(wrap(x0), wrap(y0), salt);
-  const n10 = hash01v(wrap(x0 + 1), wrap(y0), salt);
-  const n01 = hash01v(wrap(x0), wrap(y0 + 1), salt);
-  const n11 = hash01v(wrap(x0 + 1), wrap(y0 + 1), salt);
-  const a = n00 + (n10 - n00) * fx;
-  const b = n01 + (n11 - n01) * fx;
-  return a + (b - a) * fy;
-}
+export type { WorldTextures } from "./world-textures";
 
 export class GpuWorldRenderer implements WorldRenderer {
   private readonly queue = new KernelQueue();
-  private readonly record = new FrameRecord();
   private readonly scene = new Scene();
   private readonly tiles: TileIndexMap;
-  private readonly frameUniform: GpuBuffer;
+  private readonly frameUniform: FrameUniform;
   private readonly sun = Light.sun();
-  private depthTexture: WgpuTexture | null = null;
-  private depthView: WgpuTextureView | null = null;
+  private readonly depth: DepthTarget;
   private fbW = 0;
   private fbH = 0;
   private lost = false;
@@ -92,75 +56,16 @@ export class GpuWorldRenderer implements WorldRenderer {
   private exposure = 1.0;
 
   private constructor(private readonly gpu: GpuDevice,
-                       private readonly canvas: HTMLCanvasElement,
-                       private readonly context: WgpuCanvasContext,
-                       private readonly format: string,
-                       world: WorldTextures) {
-    const dev = gpu.device;
-    this.frameUniform = GpuBuffer.create(gpu, FrameRecord.BYTES,
-                                         BUF.UNIFORM | BUF.COPY_DST);
-
-    // --- the world's three textures, uploaded once -------------------
-    const allStages = STAGE.VERTEX | STAGE.FRAGMENT | STAGE.COMPUTE;
-    const heightTexture = dev.createTexture({
-      size: { width: 512, height: 512 },
-      format: "r32float",
-      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
-    });
-    this.upload(heightTexture, world.heights, 512 * 4, 512, 512);
-    const biomeTexture = dev.createTexture({
-      size: { width: 512, height: 512 },
-      format: "r8uint",
-      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
-    });
-    this.upload(biomeTexture, world.biomes, 512, 512, 512);
-    const noiseTexture = dev.createTexture({
-      size: { width: 256, height: 256 },
-      format: "rgba8unorm",
-      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
-    });
-    this.upload(noiseTexture, this.noiseData(), 256 * 4, 256, 256);
-
-    // --- group 0: the frame uniform + the world's textures ------------
-    const group0Layout = dev.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: allStages,
-          buffer: { type: "uniform" } },
-        { binding: 1, visibility: allStages,
-          texture: { sampleType: "unfilterable-float" } },
-        { binding: 2, visibility: allStages,
-          texture: { sampleType: "uint" } },
-        { binding: 3, visibility: STAGE.FRAGMENT,
-          texture: { sampleType: "float" } },
-        { binding: 4, visibility: STAGE.FRAGMENT,
-          sampler: { type: "filtering" } },
-      ],
-    });
-    const group0 = dev.createBindGroup({
-      layout: group0Layout,
-      entries: [
-        { binding: 0, resource: { buffer: this.frameUniform.raw } },
-        { binding: 1, resource: heightTexture.createView() },
-        { binding: 2, resource: biomeTexture.createView() },
-        { binding: 3, resource: noiseTexture.createView() },
-        { binding: 4,
-          resource: dev.createSampler({
-            addressModeU: "repeat", addressModeV: "repeat",
-            magFilter: "linear", minFilter: "linear",
-          }) },
-      ],
-    });
-
-    // --- the scene: sky, terrain, flora — the clump order IS the
-    //     draw order -----------------------------------------------------
-    this.tiles = new TileIndexMap(gpu, group0Layout);
+                      private readonly canvas: WgpuCanvasElement,
+                      private readonly context: WgpuCanvasContext,
+                      private readonly format: string,
+                      world: WorldTextures) {
+    this.frameUniform = new FrameUniform(gpu);
+    const resources = new WorldResources(gpu, this.frameUniform.raw, world);
+    this.tiles = new TileIndexMap(gpu, resources.layout);
     this.scene.setLights([this.sun]);
-    this.scene.addClump(
-      new SkyClump(gpu, this.format, group0, group0Layout));
-    this.scene.addClump(
-      new TerrainClump(gpu, this.format, group0, group0Layout, this.tiles));
-    this.scene.addClump(
-      new FloraClump(gpu, this.format, group0, group0Layout, this.tiles));
+    this.addClumps(gpu, resources, this.tiles);
+    this.depth = new DepthTarget(gpu);
   }
 
   /** Acquire the device and build the pipeline, or null when WebGPU
@@ -168,28 +73,23 @@ export class GpuWorldRenderer implements WorldRenderer {
    *  keeps the CPU path. Never throws. A `shared` device (another
    *  renderer's, e.g. the side viewports') is reused instead of
    *  acquiring a new one: one device, many canvases. */
-  static async create(canvas: HTMLCanvasElement | null,
+  static async create(canvas: WgpuCanvasElement | null,
                       world: WorldTextures,
                       shared?: GpuDevice | null):
     Promise<GpuWorldRenderer | null> {
     if (canvas === null) {
       return null;
     }
-    const gpu = shared !== null && shared !== undefined
-      ? shared
-      : await GpuDevice.create();
+    const gpu = await GpuWorldRenderer.acquireDevice(shared);
     if (gpu === null) {
       return null;
     }
-    const context = (canvas as unknown as
-      { getContext(kind: "webgpu"): WgpuCanvasContext | null })
-      .getContext("webgpu");
+    const context = canvas.getContext("webgpu");
     if (context === null) {
       return null;
     }
     const format = gpu.canvasFormat;
-    context.configure({ device: gpu.device, format,
-                        alphaMode: "opaque" });
+    context.configure({ device: gpu.device, format, alphaMode: "opaque" });
     const renderer = new GpuWorldRenderer(gpu, canvas, context, format,
                                           world);
     gpu.onLost(() => {
@@ -232,70 +132,92 @@ export class GpuWorldRenderer implements WorldRenderer {
       return;
     }
     this.resize();
+    const focalFb = this.adoptCamera(cam);
+    this.frameUniform.write(this.gpu,
+      this.frameInput(cam, focalFb, eyeHeight));
+    this.tiles.clear();
+    this.submitFrame();
+  }
+
+  private adoptCamera(cam: ViewCamera): number {
     // the camera adopts this frame's pinhole in FRAMEBUFFER units: the
     // focal scales from CSS px, and the record's W/H follow it — the VP
     // and every screen-space law share one consistent space
     const focalFb = cam.f * (this.fbW / Math.max(1, cam.W));
     this.scene.camera.adopt(
       { ...cam, f: focalFb, W: this.fbW, H: this.fbH }, focalFb);
-    // the altitude law: the checker's level from the eye height
-    const eyeLevel = Math.max(0.0, Math.min(MIP_LEVELS - 1.0,
-      Math.log2(Math.max(eyeHeight, 1e-6) / ALT_PER_LEVEL)));
-    const pos = this.scene.camera.position;
-    this.record.viewProj = this.scene.camera.viewProj;
-    this.record.setCamPos([pos[0], pos[1], pos[2]], eyeLevel);
-    this.record.setRight([cam.rx, cam.ry, cam.rz], focalFb);
-    this.record.setUp([cam.ux, cam.uy, cam.uz], this.fbW);
-    this.record.setFwd([cam.fx, cam.fy, cam.fz], this.fbH);
-    this.record.setParams(K, Math.ceil(this.fbW / TILE_PX),
-                          Math.ceil(this.fbH / TILE_PX), TILE_PX);
-    this.record.setSunDir(this.mood.sunDir);
-    this.record.setFeatures([
-      this.features.haze ? 1 : 0, this.features.relief ? 1 : 0,
-      this.features.sunShadows ? 1 : 0,
-      this.features.waterReflections ? 1 : 0,
-    ]);
-    this.record.setZenith(this.mood.zenith, this.mood.discSize);
-    this.record.setFog(this.mood.fog, this.mood.brightness);
-    this.record.setSunTint(this.mood.disc, this.mood.ambient);
-    this.record.setExtras(this.features.checker ? 1 : 0,
-                          this.exposure,
-                          eyeHeight < CRASH_FLOOR_EYE_M ? 1 : 0);
-    this.record.setGrade(this.mood.grade, GROUND_GRADE);
-    this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
-                               this.record.data);
-    this.tiles.clear();
+    return focalFb;
+  }
 
+  private frameInput(cam: ViewCamera, focalFb: number,
+                     eyeHeight: number): FrameUniformInput {
+    return {
+      cam,
+      focalFb,
+      fbW: this.fbW,
+      fbH: this.fbH,
+      eyeHeight,
+      cameraPosition: this.scene.camera.position,
+      viewProj: this.scene.camera.viewProj,
+      mood: this.mood,
+      features: this.features,
+      exposure: this.exposure,
+    };
+  }
+
+  private addClumps(gpu: GpuDevice, resources: WorldResources,
+                    tiles: TileIndexMap): void {
+    // the scene: sky, terrain, flora — the clump order IS the draw order
+    this.scene.addClump(
+      new SkyClump(gpu, this.format, resources.group, resources.layout));
+    this.scene.addClump(
+      new TerrainClump(gpu, this.format, resources.group,
+                       resources.layout, tiles));
+    this.scene.addClump(
+      new FloraClump(gpu, this.format, resources.group,
+                     resources.layout, tiles));
+  }
+
+  private submitFrame(): void {
     // phase one: the kernel queue — generation + the index map, one
     // compute pass; phase two: the one render pass, clumps in order
     const encoder = this.gpu.device.createCommandEncoder();
     this.scene.generate(this.queue, encoder);
+    this.beginFramePass(encoder);
+    this.gpu.queue.submit([encoder.finish()]);
+  }
+
+  private beginFramePass(encoder: WgpuCommandEncoder): void {
     const pass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: this.context.getCurrentTexture().createView(),
-        clearValue: { r: 0.72, g: 0.78, b: 0.84, a: 1.0 },
-        loadOp: "clear",
-        storeOp: "store",
-      }],
-      depthStencilAttachment: {
-        view: this.depthView as WgpuTextureView,
-        depthClearValue: 1.0,
-        depthLoadOp: "clear",
-        depthStoreOp: "store",
-      },
+      colorAttachments: [this.colorAttachment()],
+      depthStencilAttachment: this.depthAttachment(),
     });
     this.scene.draw(pass);
     pass.end();
-    this.gpu.queue.submit([encoder.finish()]);
+  }
+
+  private colorAttachment() {
+    return {
+      view: this.context.getCurrentTexture().createView(),
+      clearValue: { r: 0.72, g: 0.78, b: 0.84, a: 1.0 },
+      loadOp: "clear",
+      storeOp: "store",
+    };
+  }
+
+  private depthAttachment() {
+    return {
+      view: this.depth.view,
+      depthClearValue: 1.0,
+      depthLoadOp: "clear",
+      depthStoreOp: "store",
+    };
   }
 
   /** Match the canvas's framebuffer to its client size (dpr-aware),
    *  recreating the depth attachment when it changes. */
   private resize(): void {
-    const dpr = (globalThis as { devicePixelRatio?: number })
-      .devicePixelRatio ?? 1;
-    const w = Math.max(2, Math.round(this.canvas.clientWidth * dpr));
-    const h = Math.max(2, Math.round(this.canvas.clientHeight * dpr));
+    const [w, h] = this.targetSize();
     if (w === this.fbW && h === this.fbH) {
       return;
     }
@@ -303,45 +225,21 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.fbH = h;
     this.canvas.width = w;
     this.canvas.height = h;
-    this.depthTexture?.destroy();
-    this.depthTexture = this.gpu.device.createTexture({
-      size: { width: w, height: h },
-      format: "depth24plus",
-      usage: TEXU.RENDER_ATTACHMENT,
-    });
-    this.depthView = this.depthTexture.createView();
+    this.depth.resize(w, h);
   }
 
-  /** One texture's one-off upload: staging buffer → copy → submit. */
-  private upload(texture: WgpuTexture, data: ArrayBufferView,
-                  bytesPerRow: number, width: number, height: number): void {
-    const staging = GpuBuffer.seeded(this.gpu, data, BUF.COPY_SRC);
-    const encoder = this.gpu.device.createCommandEncoder();
-    encoder.copyBufferToTexture(
-      { buffer: staging.raw, bytesPerRow },
-      { texture },
-      { width, height });
-    this.gpu.queue.submit([encoder.finish()]);
-    staging.destroy();
+  private targetSize(): [number, number] {
+    const dpr = (globalThis as { devicePixelRatio?: number })
+      .devicePixelRatio ?? 1;
+    const w = Math.max(2, Math.round(this.canvas.clientWidth * dpr));
+    const h = Math.max(2, Math.round(this.canvas.clientHeight * dpr));
+    return [w, h];
   }
 
-  /** The variation texture (256², tileable): broad mottle in r, fine
-   *  grain in g, per-texel dither in b — the noise layer the terrain
-   *  and canopy shaders sample (plan §3's GPU biome variation). */
-  private noiseData(): Uint8Array {
-    const n = 256;
-    const data = new Uint8Array(n * n * 4);
-    for (let y = 0; y < n; y++) {
-      const v = (y + 0.5) / n;
-      for (let x = 0; x < n; x++) {
-        const u = (x + 0.5) / n;
-        const i = (y * n + x) * 4;
-        data[i] = Math.round(255 * vnoise(u, v, 8, 101));
-        data[i + 1] = Math.round(255 * vnoise(u, v, 16, 102));
-        data[i + 2] = Math.round(255 * hash01v(x, y, 103));
-        data[i + 3] = 255;
-      }
-    }
-    return data;
+  private static async acquireDevice(shared?: GpuDevice | null):
+      Promise<GpuDevice | null> {
+    return shared !== null && shared !== undefined
+      ? shared
+      : await GpuDevice.create();
   }
 }

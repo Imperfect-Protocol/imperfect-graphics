@@ -60,3 +60,7 @@ a scene built once renders through either projection.
   Node16 build).
 - `IsoCamera` and `BoxGeometry` are additions; every other file is a
   byte-faithful copy apart from those import specifiers.
+
+---
+
+© 2026 Sadhbh Code, Imperfect Protocol, and contributors.

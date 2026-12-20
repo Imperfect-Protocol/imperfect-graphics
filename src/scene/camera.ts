@@ -9,18 +9,13 @@
  * math on GPU, one-offs on CPU); everything downstream — terrain quad
  * generation, the tile index, every vertex — reads the one uniform.
  */
+import { multiplyIntoColumnMajor } from "../util/mat4";
+import type { ViewCamera } from "./view-camera";
 
-/** One frame's pinhole data — structurally identical to the cockpit's
- *  Camera, so the cockpit's own object passes straight through. */
-export interface ViewCamera {
-  px: number; py: number; pz: number;
-  fx: number; fy: number; fz: number;   // forward, unit
-  ux: number; uy: number; uz: number;   // up, unit
-  rx: number; ry: number; rz: number;   // right, unit
-  f: number;                             // focal length, px
-  cx: number; cy: number;                // viewport centre, px
-  W: number; H: number;                  // viewport size, px
-}
+export type { ViewCamera } from "./view-camera";
+
+const NEAR = 0.2;                        // the CPU path's depth cut
+const FAR = 24000.0;                     // the world's draw distance K
 
 export class Camera {
   private readonly vp = new Float32Array(16);
@@ -33,43 +28,9 @@ export class Camera {
     this.px = cam.px; this.py = cam.py; this.pz = cam.pz;
     this.W = Math.max(2, Math.ceil(cam.W));
     this.H = Math.max(2, Math.ceil(cam.H));
-    const f = focalPx;
-    const near = 0.2;                      // the CPU path's depth cut
-    const far = 24000.0;                   // the world's draw distance K
-    // view rows (row-major): the axes as rows, translation folded in
-    const r = [cam.rx, cam.ry, cam.rz];
-    const u = [cam.ux, cam.uy, cam.uz];
-    const m = [cam.fx, cam.fy, cam.fz];        // +forward: depth-positive
-    const rt = -(r[0] * cam.px + r[1] * cam.py + r[2] * cam.pz);
-    const ut = -(u[0] * cam.px + u[1] * cam.py + u[2] * cam.pz);
-    const mt = -(m[0] * cam.px + m[1] * cam.py + m[2] * cam.pz);
-    // projection (row-major): ndc.x = x·(2f/W)/depth, ndc.y = y·(2f/H)/depth
-    const p00 = (2.0 * f) / this.W;
-    const p11 = (2.0 * f) / this.H;
-    const p22 = far / (far - near);            // depth [near, far] -> [0, 1]
-    const p23 = (-far * near) / (far - near);
-    // mvp = P · V, then stored COLUMN-major (WGSL mat4x4f layout)
-    const v = [                       // V, row-major
-      r[0], r[1], r[2], rt,
-      u[0], u[1], u[2], ut,
-      m[0], m[1], m[2], mt,
-      0, 0, 0, 1,
-    ];
-    const p = [                       // P, row-major
-      p00, 0, 0, 0,
-      0, p11, 0, 0,
-      0, 0, p22, p23,
-      0, 0, 1, 0,
-    ];
-    for (let col = 0; col < 4; col++) {
-      for (let row = 0; row < 4; row++) {
-        let s = 0.0;
-        for (let k = 0; k < 4; k++) {
-          s += p[row * 4 + k] * v[k * 4 + col];
-        }
-        this.vp[col * 4 + row] = s;
-      }
-    }
+    const view = this.viewMatrix(cam);
+    const projection = this.projectionMatrix(focalPx);
+    multiplyIntoColumnMajor(projection, view, this.vp);
   }
 
   get position(): readonly [number, number, number] {
@@ -87,5 +48,35 @@ export class Camera {
   /** The column-major VP matrix for the Frame uniform. */
   get viewProj(): Float32Array {
     return this.vp;
+  }
+
+  /** V, row-major: the axes as rows, translation folded in. */
+  private viewMatrix(cam: ViewCamera): number[] {
+    const r = [cam.rx, cam.ry, cam.rz];
+    const u = [cam.ux, cam.uy, cam.uz];
+    const m = [cam.fx, cam.fy, cam.fz];        // +forward: depth-positive
+    const rt = -(r[0] * cam.px + r[1] * cam.py + r[2] * cam.pz);
+    const ut = -(u[0] * cam.px + u[1] * cam.py + u[2] * cam.pz);
+    const mt = -(m[0] * cam.px + m[1] * cam.py + m[2] * cam.pz);
+    return [
+      r[0], r[1], r[2], rt,
+      u[0], u[1], u[2], ut,
+      m[0], m[1], m[2], mt,
+      0, 0, 0, 1,
+    ];
+  }
+
+  /** P, row-major: ndc.x = x·(2f/W)/depth, ndc.y = y·(2f/H)/depth. */
+  private projectionMatrix(focalPx: number): number[] {
+    const p00 = (2.0 * focalPx) / this.W;
+    const p11 = (2.0 * focalPx) / this.H;
+    const p22 = FAR / (FAR - NEAR);            // depth [near, far] -> [0, 1]
+    const p23 = (-FAR * NEAR) / (FAR - NEAR);
+    return [
+      p00, 0, 0, 0,
+      0, p11, 0, 0,
+      0, 0, p22, p23,
+      0, 0, 1, 0,
+    ];
   }
 }
