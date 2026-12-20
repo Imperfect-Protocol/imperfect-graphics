@@ -6,13 +6,10 @@
  * clumps (terrain, flora, sky) extend this with their kernel/draw
  * hooks — the graph stays backend-agnostic below that line.
  */
+import type { Aabb } from "./aabb";
 import type { Geometry } from "./geometry";
 
-/** An axis-aligned box in world metres. */
-export interface Aabb {
-  readonly lo: readonly [number, number, number];
-  readonly hi: readonly [number, number, number];
-}
+export type { Aabb } from "./aabb";
 
 export class Clump {
   readonly children: Clump[] = [];
@@ -48,16 +45,27 @@ export class Clump {
 
   /** Union of this box and a child's, for recomputation. */
   protected static union(a: Aabb, b: Aabb): Aabb {
-    const lo: [number, number, number] = [
-      Math.min(a.lo[0], b.lo[0]),
-      Math.min(a.lo[1], b.lo[1]),
-      Math.min(a.lo[2], b.lo[2]),
+    return {
+      lo: Clump.minPoint(a.lo, b.lo),
+      hi: Clump.maxPoint(a.hi, b.hi),
+    };
+  }
+
+  private static minPoint(a: Aabb["lo"], b: Aabb["lo"]):
+      [number, number, number] {
+    return [
+      Math.min(a[0], b[0]),
+      Math.min(a[1], b[1]),
+      Math.min(a[2], b[2]),
     ];
-    const hi: [number, number, number] = [
-      Math.max(a.hi[0], b.hi[0]),
-      Math.max(a.hi[1], b.hi[1]),
-      Math.max(a.hi[2], b.hi[2]),
+  }
+
+  private static maxPoint(a: Aabb["hi"], b: Aabb["hi"]):
+      [number, number, number] {
+    return [
+      Math.max(a[0], b[0]),
+      Math.max(a[1], b[1]),
+      Math.max(a[2], b[2]),
     ];
-    return { lo, hi };
   }
 }

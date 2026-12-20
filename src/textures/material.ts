@@ -34,25 +34,23 @@ export class Material {
   }
 
   withTexture(texture: Texture | null): Material {
-    return new Material({
-      baseColor: this.baseColor,
-      texture,
-      lightMap: this.lightMap,
-      radiosityMap: this.radiosityMap,
-      uvScale: this.uvScale,
-      atlasIndex: this.atlasIndex,
-    });
+    return this.copyWith({ texture });
   }
 
   withLightMaps(lightMap: Texture | null,
                 radiosityMap: Texture | null): Material {
+    return this.copyWith({ lightMap, radiosityMap });
+  }
+
+  private copyWith(overrides: Partial<MaterialOptions>): Material {
     return new Material({
       baseColor: this.baseColor,
       texture: this.texture,
-      lightMap,
-      radiosityMap,
+      lightMap: this.lightMap,
+      radiosityMap: this.radiosityMap,
       uvScale: this.uvScale,
       atlasIndex: this.atlasIndex,
+      ...overrides,
     });
   }
 }

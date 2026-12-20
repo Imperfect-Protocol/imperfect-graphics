@@ -8,7 +8,19 @@
 import { Geometry } from "../scene/geometry";
 import { Vertices } from "../scene/vertices";
 
-const FACES: Array<{ corners: number[][]; normal: number[] }> = [
+type Vec3 = readonly [number, number, number];
+
+interface BoxFace {
+  readonly corners: readonly Vec3[];
+  readonly normal: Vec3;
+}
+
+interface MeshData {
+  readonly vertices: Vertices;
+  readonly indices: number[];
+}
+
+const FACES: readonly BoxFace[] = [
   { corners: [[0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5], [0.5, -0.5, 0.5]], normal: [1, 0, 0] },
   { corners: [[-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5], [-0.5, -0.5, -0.5]], normal: [-1, 0, 0] },
   { corners: [[-0.5, 0.5, -0.5], [-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5]], normal: [0, 0, 1] },
@@ -23,17 +35,28 @@ const FACE_UV: ReadonlyArray<readonly [number, number]> = [
 
 export class BoxGeometry extends Geometry {
   constructor() {
-    const verts = new Vertices(["position", "normal", "uv"]);
-    const indices: number[] = [];
-    FACES.forEach((face, f) => {
-      face.corners.forEach((c, k) => {
-        const uv = FACE_UV[k];
-        verts.push(c[0], c[1], c[2],
-          face.normal[0], face.normal[1], face.normal[2],
-          uv[0], uv[1]);
-      });
-      indices.push(f * 4, f * 4 + 1, f * 4 + 2, f * 4, f * 4 + 2, f * 4 + 3);
-    });
-    super("box", verts, indices);
+    const mesh = buildBox();
+    super("box", mesh.vertices, mesh.indices);
   }
+}
+
+function buildBox(): MeshData {
+  const vertices = new Vertices(["position", "normal", "uv"]);
+  const indices: number[] = [];
+  FACES.forEach((face, faceIndex) => {
+    appendFace(vertices, indices, face, faceIndex);
+  });
+  return { vertices, indices };
+}
+
+function appendFace(vertices: Vertices, indices: number[],
+                    face: BoxFace, faceIndex: number): void {
+  face.corners.forEach((corner, k) => {
+    const uv = FACE_UV[k];
+    vertices.push(corner[0], corner[1], corner[2],
+      face.normal[0], face.normal[1], face.normal[2],
+      uv[0], uv[1]);
+  });
+  const base = faceIndex * 4;
+  indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
 }

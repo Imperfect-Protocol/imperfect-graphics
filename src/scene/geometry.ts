@@ -5,7 +5,7 @@
  * lifetime-owned here, the renderer never manages them).
  */
 import type { GpuDevice } from "../core/gpu-device";
-import { GpuBuffer } from "../core/kernel-queue";
+import { GpuBuffer } from "../core/gpu-buffer";
 import { BUF } from "../types";
 import { Vertices } from "./vertices";
 

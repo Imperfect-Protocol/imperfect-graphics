@@ -32,12 +32,7 @@ export class Vertices {
   push(...values: number[]): void {
     let slot = 0;
     for (const channel of this.layout) {
-      const width = CHANNEL_SLOTS[channel];
-      const store = this.storeOf(channel);
-      for (let w = 0; w < width; w++) {
-        store.push(values[slot + w] ?? 0.0);
-      }
-      slot += width;
+      slot = this.pushChannel(channel, values, slot);
     }
     this.count += 1;
   }
@@ -53,14 +48,8 @@ export class Vertices {
     const out = new Float32Array(this.count * width);
     let offset = 0;
     for (const channel of this.layout) {
-      const store = this.channels.get(channel)!;
-      const slots = CHANNEL_SLOTS[channel];
-      for (let v = 0; v < this.count; v++) {
-        for (let s = 0; s < slots; s++) {
-          out[v * width + offset + s] = store[v * slots + s];
-        }
-      }
-      offset += slots;
+      this.copyChannel(out, channel, width, offset);
+      offset += CHANNEL_SLOTS[channel];
     }
     return out;
   }
@@ -92,6 +81,27 @@ export class Vertices {
       offset += CHANNEL_SLOTS[channel] * 4;
     }
     return out;
+  }
+
+  private pushChannel(channel: VertexChannel, values: number[],
+                      slot: number): number {
+    const width = CHANNEL_SLOTS[channel];
+    const store = this.storeOf(channel);
+    for (let w = 0; w < width; w++) {
+      store.push(values[slot + w] ?? 0.0);
+    }
+    return slot + width;
+  }
+
+  private copyChannel(out: Float32Array, channel: VertexChannel,
+                      width: number, offset: number): void {
+    const store = this.channels.get(channel)!;
+    const slots = CHANNEL_SLOTS[channel];
+    for (let v = 0; v < this.count; v++) {
+      for (let s = 0; s < slots; s++) {
+        out[v * width + offset + s] = store[v * slots + s];
+      }
+    }
   }
 
   private storeOf(channel: VertexChannel): number[] {
