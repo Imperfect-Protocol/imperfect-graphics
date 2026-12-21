@@ -234,6 +234,8 @@ fn toneFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   // tone.x is HDR exposure: let the light overflow instead of fitting it in.
   let exposure = max(tone.x, 0.0);
   var hdr = textureSample(hdrTex, hdrSamp, uv).rgb;
+  let luma = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
+  hdr = mix(vec3f(luma), hdr, frame.glare.z);
   hdr += polarFlare(dir);
   hdr *= exposure;
   return vec4f(hdr, 1.0);
@@ -501,7 +503,7 @@ export class GpuWorldRenderer implements WorldRenderer {
                           this.exposure,
                           eyeHeight < CRASH_FLOOR_EYE_M ? 1 : 0);
     this.record.setGrade(this.mood.grade, GROUND_GRADE);
-    this.record.setGlare(this.glare, GLARE_BOOST);
+    this.record.setGlare(this.glare, GLARE_BOOST, this.mood.saturation);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,

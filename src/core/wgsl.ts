@@ -26,7 +26,7 @@ struct Frame {
   sunTint  : vec4f,     // the sun's tint rgb, w = the ambient light scale
   extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
-  glare    : vec4f,     // x = HDR glare amount (0..1)
+  glare    : vec4f,     // x = HDR glare amount (0..1), z = saturation gain
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 // the world's textures (group 0, shared by every kernel and shader):

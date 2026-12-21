@@ -34,6 +34,8 @@ export interface SkyMood {
    *  filter, 0..255 (normalised to mean 1 where it's applied, so it
    *  TINTS without darkening; noon is pure white — no grade at all). */
   readonly grade: readonly [number, number, number];
+  /** Saturation multiplier (linear gain; 1 = neutral). */
+  readonly saturation: number;
 }
 
 /** The grade's strength on the world (the instruments wear it harder,
@@ -59,6 +61,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     ambient: 1.0,
     cloud: [250, 252, 255],
     grade: [255, 255, 255],
+    saturation: 1.0,
   },
   /** The sun low in the east, the clouds blushed pink. */
   sunrise: {
@@ -71,6 +74,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     ambient: 0.88,
     cloud: [255, 196, 208],
     grade: [255, 208, 224],
+    saturation: 1.0,
   },
   /** The BIG orange sun setting into the west horizon. */
   sunset: {
@@ -83,6 +87,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     ambient: 0.85,
     cloud: [255, 186, 150],
     grade: [255, 180, 120],
+    saturation: 1.0,
   },
   /** The sun just gone down in the north-west — violet twilight. */
   dusk: {
@@ -95,6 +100,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     ambient: 0.62,
     cloud: [176, 168, 196],
     grade: [238, 172, 192],
+    saturation: 1.0,
   },
   /** The sun not yet up in the north-east — cool grey first light. */
   dawn: {
@@ -107,6 +113,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     ambient: 0.66,
     cloud: [216, 196, 212],
     grade: [214, 186, 202],
+    saturation: 1.0,
   },
   /** Full night — no sun, the world lit by its own dark. */
   night: {
@@ -119,6 +126,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     ambient: 0.42,
     cloud: [120, 132, 168],
     grade: [148, 152, 224],
+    saturation: 10 ** (-6 / 20),
   },
 };
 
