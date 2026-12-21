@@ -52,6 +52,8 @@ const GLARE_BOOST = 10 ** (20 / 20);
 export interface WorldTextures {
   heights: Float32Array;   // 512², metres above level 0
   biomes: Uint8Array;      // 512², Biome values
+  /** 512² RGBA8 smooth render weights: water, dry, rocky, forest. */
+  smooth: Uint8Array;
 }
 
 /** Periodic value noise for the variation texture — land.ts's vnoise
@@ -292,6 +294,12 @@ export class GpuWorldRenderer implements WorldRenderer {
       usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
     });
     this.upload(biomeTexture, world.biomes, 512, 512, 512);
+    const smoothTexture = dev.createTexture({
+      size: { width: 512, height: 512 },
+      format: "rgba8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(smoothTexture, world.smooth, 512 * 4, 512, 512);
     const noiseTexture = dev.createTexture({
       size: { width: 256, height: 256 },
       format: "rgba8unorm",
@@ -312,6 +320,8 @@ export class GpuWorldRenderer implements WorldRenderer {
           texture: { sampleType: "float" } },
         { binding: 4, visibility: STAGE.FRAGMENT,
           sampler: { type: "filtering" } },
+        { binding: 5, visibility: STAGE.FRAGMENT,
+          texture: { sampleType: "float" } },
       ],
     });
     const group0 = dev.createBindGroup({
@@ -326,6 +336,7 @@ export class GpuWorldRenderer implements WorldRenderer {
             addressModeU: "repeat", addressModeV: "repeat",
             magFilter: "linear", minFilter: "linear",
           }) },
+        { binding: 5, resource: smoothTexture.createView() },
       ],
     });
 

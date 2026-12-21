@@ -36,6 +36,7 @@ struct Frame {
 @group(0) @binding(2) var biomeTex : texture_2d<u32>;
 @group(0) @binding(3) var noiseTex : texture_2d<f32>;
 @group(0) @binding(4) var noiseSamp : sampler;
+@group(0) @binding(5) var smoothTex : texture_2d<f32>;
 
 // --- the world's constants (land.ts / ground.ts / cockpit.ts) ------
 const TEX   : i32 = 512;      // the map's side, texels
@@ -277,6 +278,60 @@ fn groundColour(p: vec2f, wU: f32, wV: f32, distance: f32,
                               p.y - d.y - 4.0, p.y - d.y + 4.0);
   let cov = max(covX, covY);
   if (cov > 0.0 && biome != 4) {
+    let alongX = covX >= covY;
+    let along = select(p.x, p.y, alongX);
+    let lateral = select(abs(d.y), abs(d.x), alongX);
+    let paving = along - 40.0 * floor(along / 40.0);
+    var road = select(ROAD_PATCH, ROAD_COLOUR, paving < 20.0);
+    let phase = along - 7.0 * floor(along / 7.0);
+    if (lateral < 0.35 && phase < 3.0) {
+      var paint = (800.0 - distance) / 500.0;
+      paint = select(paint, 0.0, distance >= 800.0);
+      paint = select(paint, 1.0, distance <= 300.0);
+      road = mix(road, ROAD_DASH, paint);
+    }
+    colour = mix(colour, road, cov);
+  }
+  // the runway slab: painted over everything, soft edges by coverage
+  let covR = intervalCoverage(p.x - min(wU, 300.0) * 0.5,
+                              p.x + min(wU, 300.0) * 0.5, RUN_NEAR, RUN_FAR)
+           * intervalCoverage(p.y - min(wV, 300.0) * 0.5,
+                              p.y + min(wV, 300.0) * 0.5,
+                              -RUN_HALF, RUN_HALF);
+  if (covR > 0.0) {
+    colour = mix(colour, runwayShade(p.x, p.y, distance), covR);
+  }
+  return colour;
+}
+
+// The smooth terrain colour: sample the continuous biome weights
+// (water, dry, rocky, forest; grass = remainder), blend the palettes,
+// then paint roads/runway on top. This is the smooth colour law shared
+// by the GPU terrain shader (SyndiNERD's smoothstep transitions).
+fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
+                      level : f32) -> vec3f {
+  let sw = textureSample(smoothTex, noiseSamp, p / PERIOD);
+  let wWater = clamp(sw.x, 0.0, 1.0);
+  let wDry = clamp(sw.y, 0.0, 1.0);
+  let wRocky = clamp(sw.z, 0.0, 1.0);
+  let wForest = clamp(sw.w, 0.0, 1.0);
+  let wGrass = max(0.0, 1.0 - wWater - wDry - wRocky - wForest);
+  let w = max(wU, wV);
+  var colour = checkerColour(p.x, p.y, w, 0, level) * wGrass
+             + checkerColour(p.x, p.y, w, 1, level) * wDry
+             + checkerColour(p.x, p.y, w, 2, level) * wRocky
+             + checkerColour(p.x, p.y, w, 3, level) * wForest
+             + checkerColour(p.x, p.y, w, 4, level) * wWater;
+  // roads: asphalt strips, box-filtered, fading out into the water
+  let d = roadDistances(p);
+  let wUf = min(wU, 200.0);
+  let wVf = min(wV, 200.0);
+  let covX = intervalCoverage(p.x - wUf * 0.5, p.x + wUf * 0.5,
+                              p.x - d.x - 4.0, p.x - d.x + 4.0);
+  let covY = intervalCoverage(p.y - wVf * 0.5, p.y + wVf * 0.5,
+                              p.y - d.y - 4.0, p.y - d.y + 4.0);
+  let cov = max(covX, covY) * clamp(1.0 - wWater * 2.0, 0.0, 1.0);
+  if (cov > 0.0) {
     let alongX = covX >= covY;
     let along = select(p.x, p.y, alongX);
     let lateral = select(abs(d.y), abs(d.x), alongX);

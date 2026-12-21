@@ -187,23 +187,17 @@ fn terrainVs(@location(0) corner : vec3f,
 fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   let p = v.world;
   let t = distance(p, frame.camPos.xyz);
-  // the biome that owns this ground point (the map's own texel)
-  let bx = (i32(floor(p.x / TEXEL)) & (TEX - 1));
-  let by = (i32(floor(p.y / TEXEL)) & (TEX - 1));
-  let biome = i32(textureLoad(biomeTex, vec2<i32>(bx, by), 0).r);
   // the pixel's ground footprint (the CPU path's per-pixel steps, by
   // derivative) drives every box filter below — the exact CPU filter
   let wU = max(fwidth(p.x), 1e-4);
   let wV = max(fwidth(p.y), 1e-4);
-  var col = groundColour(p.xy, wU, wV, t, biome, frame.camPos.w);
+  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w);
   // VARIATION from the noise texture: the land mottles, the water
-  // shimmers — per-biome amounts, all procedural
+  // shimmers — blended by the smooth water weight
   let n = textureSample(noiseTex, noiseSamp, p.xy / 512.0);
-  if (biome == 4) {
-    col *= 0.94 + 0.12 * n.y;
-  } else {
-    col *= 0.90 + 0.20 * n.x;
-  }
+  let sw = textureSample(smoothTex, noiseSamp, p.xy / PERIOD);
+  let waterMix = clamp(sw.x, 0.0, 1.0);
+  col *= mix(0.90 + 0.20 * n.x, 0.94 + 0.12 * n.y, waterMix);
   // relief (optional): the surface normal against the sun, normalised
   // so the flat plain keeps its palette exactly
   if (frame.features.y > 0.5) {
