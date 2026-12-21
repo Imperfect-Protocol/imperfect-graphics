@@ -210,6 +210,25 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
     let sh = shadowVisibility(p.xy);
     col *= mix(0.38, 1.0, sh);
   }
+  // WATER: procedural wavy normal shading + sun specular + sky sheen
+  if (waterMix > 0.001) {
+    let sun = normalize(frame.sunDir.xyz);
+    let wn = waterNormal(p.xy, frame.glare.w);
+    let waterShade = 0.72 + 0.38 * max(dot(wn, sun), 0.0);
+    col *= mix(1.0, waterShade, waterMix);
+    let viewDir = normalize(frame.camPos.xyz - p);
+    let refl = reflect(-sun, wn);
+    let rdotv = max(dot(refl, viewDir), 0.0);
+    let spec = pow(rdotv, 64.0) * 2.0 + pow(rdotv, 8.0) * 0.25;
+    let sunGate = clamp(sun.z * 3.0 + 0.35, 0.0, 1.0)
+      * clamp(frame.fog.w, 0.0, 1.0);
+    let sunTint = frame.sunTint.xyz / 255.0;
+    let specColour = mix(vec3f(1.0), sunTint, 0.35);
+    col += specColour * spec * sunGate * waterMix;
+    let fresnel = pow(1.0 - max(dot(wn, viewDir), 0.0), 4.0);
+    let skyRefl = mix(frame.fog.xyz, frame.zenith.xyz, 0.35) / 255.0;
+    col += skyRefl * fresnel * 0.18 * sunGate * waterMix;
+  }
   // the mood's ambient: the whole composed ground (checker, roads,
   // runway, relief) dims with the hour — before the haze, which
   // always melts toward the mood's own fog

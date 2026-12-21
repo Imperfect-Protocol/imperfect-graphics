@@ -503,7 +503,8 @@ export class GpuWorldRenderer implements WorldRenderer {
                           this.exposure,
                           eyeHeight < CRASH_FLOOR_EYE_M ? 1 : 0);
     this.record.setGrade(this.mood.grade, GROUND_GRADE);
-    this.record.setGlare(this.glare, GLARE_BOOST, this.mood.saturation);
+    const now = (globalThis.performance?.now?.() ?? Date.now()) / 1000.0;
+    this.record.setGlare(this.glare, GLARE_BOOST, this.mood.saturation, now);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,

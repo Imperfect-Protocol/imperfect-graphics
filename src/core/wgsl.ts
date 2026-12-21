@@ -26,7 +26,7 @@ struct Frame {
   sunTint  : vec4f,     // the sun's tint rgb, w = the ambient light scale
   extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
-  glare    : vec4f,     // x = HDR glare amount (0..1), z = saturation gain
+  glare    : vec4f,     // x = HDR glare amount, z = saturation, w = time s
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 // the world's textures (group 0, shared by every kernel and shader):
@@ -57,6 +57,42 @@ fn gradeFilter(strength: f32) -> vec3f {
   let g = frame.grade.xyz / 255.0;
   let gm = (g.x + g.y + g.z) / 3.0;
   return mix(vec3f(1.0), g / gm, strength);
+}
+
+// Water: a procedural wavy normal map from three travelling sine waves.
+fn waterWave(p: vec2f, k: vec2f, speed: f32, t: f32) -> vec2f {
+  let phase = dot(p, k) + t * speed;
+  return vec2f(sin(phase), cos(phase));
+}
+
+fn waterNormal(p: vec2f, t: f32) -> vec3f {
+  // prime wave numbers and prime speeds: low frequencies are long
+  // rolling swell, high frequencies are fine sparkles
+  let k1 = vec2f(2.0, 3.0) * 0.006;
+  let k2 = vec2f(-5.0, 7.0) * 0.006;
+  let k3 = vec2f(11.0, -13.0) * 0.006;
+  let k4 = vec2f(17.0, 19.0) * 0.006;
+  let k5 = vec2f(-23.0, 29.0) * 0.006;
+  let k6 = vec2f(31.0, -37.0) * 0.006;
+  let k7 = vec2f(41.0, 43.0) * 0.006;
+  let k8 = vec2f(-53.0, 59.0) * 0.006;
+  let w1 = waterWave(p, k1, 2.0 * 0.2, t);
+  let w2 = waterWave(p, k2, 3.0 * 0.2, t);
+  let w3 = waterWave(p, k3, 5.0 * 0.2, t);
+  let w4 = waterWave(p, k4, 7.0 * 0.2, t);
+  let w5 = waterWave(p, k5, 11.0 * 0.2, t);
+  let w6 = waterWave(p, k6, 13.0 * 0.2, t);
+  let w7 = waterWave(p, k7, 17.0 * 0.2, t);
+  let w8 = waterWave(p, k8, 19.0 * 0.2, t);
+  let dx = k1.x * w1.y * 0.95 + k2.x * w2.y * 0.80
+         + k3.x * w3.y * 0.55 + k4.x * w4.y * 0.28
+         + k5.x * w5.y * 0.16 + k6.x * w6.y * 0.11
+         + k7.x * w7.y * 0.07 + k8.x * w8.y * 0.05;
+  let dy = k1.y * w1.y * 0.95 + k2.y * w2.y * 0.80
+         + k3.y * w3.y * 0.55 + k4.y * w4.y * 0.28
+         + k5.y * w5.y * 0.16 + k6.y * w6.y * 0.11
+         + k7.y * w7.y * 0.07 + k8.y * w8.y * 0.05;
+  return normalize(vec3f(-dx * 12.0, -dy * 12.0, 1.0));
 }
 
 // HDR glare grade: when looking into the sun with glare on, lift the

@@ -184,15 +184,15 @@ export class FrameRecord {
   }
 
   /** The HDR glare amount (0 = none, 1 = looking straight into the sun),
-   *  its brightness boost (linear gain; +20 dB by default), and the
-   *  mood's saturation multiplier (1 = neutral). */
+   *  its brightness boost (linear gain; +20 dB by default), the mood's
+   *  saturation multiplier (1 = neutral), and the water animation time. */
   setGlare(amount: number, boost: number = 1.0,
-           saturation: number = 1.0): void {
+           saturation: number = 1.0, time: number = 0.0): void {
     const o = 64;
     this.words[o] = Math.max(0.0, Math.min(1.0, amount));
     this.words[o + 1] = Math.max(0.0, boost);
     this.words[o + 2] = Math.max(0.0, saturation);
-    this.words[o + 3] = 0;
+    this.words[o + 3] = time;
   }
 
   get data(): Float32Array {
