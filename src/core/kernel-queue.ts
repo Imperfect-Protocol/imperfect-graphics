@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — the checker toggle and the iris exposure). */
 export class FrameRecord {
-  static readonly BYTES = 256;
+  static readonly BYTES = 272;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -181,6 +181,16 @@ export class FrameRecord {
     this.words[o + 1] = c[1];
     this.words[o + 2] = c[2];
     this.words[o + 3] = strength;
+  }
+
+  /** The HDR glare amount (0 = none, 1 = looking straight into the sun)
+   *  and its brightness boost (linear gain; +20 dB by default). */
+  setGlare(amount: number, boost: number = 1.0): void {
+    const o = 64;
+    this.words[o] = Math.max(0.0, Math.min(1.0, amount));
+    this.words[o + 1] = Math.max(0.0, boost);
+    this.words[o + 2] = 0;
+    this.words[o + 3] = 0;
   }
 
   get data(): Float32Array {

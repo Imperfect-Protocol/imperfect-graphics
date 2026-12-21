@@ -45,40 +45,41 @@ fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   if (dir.z < -SKY_FLOOR_SIN && frame.extras.z > 0.5) {
     col = vec3f(0.0);
   }
-  // the sun: its disc and glare, at the mood's direction. The bigger
-  // the disc the lower the sun — and the more the atmosphere chews its
-  // edge (a blendy, wobbled silhouette) and the harder it glares
-  let sc = frame.viewProj * vec4f(frame.sunDir.xyz, 0.0);
-  if (sc.w > 0.0 && frame.fog.w > 0.001) {
-    let sx = (sc.x / sc.w * 0.5 + 0.5) * W;
-    let sy = (1.0 - (sc.y / sc.w * 0.5 + 0.5)) * H;
-    let dx = px.x - sx;
-    let dy = px.y - sy;
-    let disc = f * tan(frame.zenith.w);
+  // THE SUN IN POLAR COORDINATES: use the actual world-space ray from
+  // the eye (dir) and the angular distance theta to the sun. This is
+  // shared across the three-monitor curved projection — every pane
+  // traces its own eye ray through the same sky, so the disc and glow
+  // meet seamlessly at the pane seams instead of using one screen
+  // direction per monitor.
+  let sun = normalize(frame.sunDir.xyz);
+  let theta = acos(clamp(dot(dir, sun), -1.0, 1.0));
+  if (frame.fog.w > 0.001) {
+    let disc = frame.zenith.w;
     let tint = frame.sunTint.xyz / 255.0;
-    // the disc's COLOUR: a hot core — the tint lifted toward white so
-    // the sun is never darker than the sky around it; the blendy rim
-    // then melts it INTO the sky's own shade (no seam, no sticker)
-    let core = mix(tint, vec3f(1.0), 0.65);
-    // the setting factor: 0 at noon's clean circle, 1 at the swell
-    let s = clamp((frame.zenith.w - 0.035) / 0.055, 0.0, 1.0);
-    // the atmosphere chews the rim: two harmonics of wobble
-    let ang = atan2(dy, dx);
-    let wob = s * (0.08 * sin(4.0 * ang + 1.7)
-                   + 0.05 * sin(9.0 * ang + 0.6));
-    let ry = dy * (1.0 + 0.35 * s);   // refraction's vertical squash
-    let base = sqrt(dx * dx + ry * ry);
-    // the blendy edge: solid at the wobbled core, fully melted just
-    // beyond the wobbled radius — never a hard rim
+    let core = mix(tint, vec3f(1.0), 0.45) * frame.glare.y;
+    let s = clamp((disc - 0.035) / 0.055, 0.0, 1.0);
+    // local polar angle around the sun axis for the atmospheric wobble
+    let upRef = vec3f(0.0, 0.0, 1.0);
+    var tangent = cross(upRef, sun);
+    if (length(tangent) < 1e-4) {
+      tangent = vec3f(1.0, 0.0, 0.0);
+    }
+    tangent = normalize(tangent);
+    let bitangent = normalize(cross(sun, tangent));
+    let rel = dir - sun * dot(dir, sun);
+    let phi = atan2(dot(rel, bitangent), dot(rel, tangent));
+    let wob = s * (0.08 * sin(4.0 * phi + 1.7)
+                   + 0.05 * sin(9.0 * phi + 0.6));
     let radius = disc * (1.0 + wob);
-    let solid = clamp((radius - base) / (disc * 0.32), 0.0, 1.0);
-    // the glare: wider and far stronger as the sun sinks
+    let solid = 1.0 - smoothstep(radius * 0.30, radius, theta);
     let glowR = disc * SUN_GLOW * (1.0 + 0.8 * s);
-    let glow = clamp(1.0 - base / glowR, 0.0, 1.0);
+    let glow = clamp(1.0 - theta / glowR, 0.0, 1.0);
     col = mix(col, core, solid);
-    col += mix(tint, vec3f(1.0), 0.25) * (0.28 + 1.1 * s)
-           * frame.fog.w * glow * glow * (1.0 - solid);
+    col += mix(tint, vec3f(1.0), 0.20) * (0.10 + 0.35 * s)
+           * frame.fog.w * glow * glow * (1.0 - solid) * frame.glare.y;
   }
+  // HDR glare: lift darkness and desaturate when looking into the sun
+  col = hdrGlare(col);
   // THE PILOT'S IRIS (HDR adaptation): facing the sun the eye
   // tightens and the whole world — sky, sun, glare — dims by the
   // exposure factor; away from it the world stays wide open (1.0)

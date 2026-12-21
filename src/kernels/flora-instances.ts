@@ -158,6 +158,8 @@ fn treeFs(v : TreeVOut) -> @location(0) vec4f {
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     col = mix(col, frame.fog.xyz / 255.0, mixF);
   }
+  // HDR glare: lift darkness and desaturate when looking into the sun
+  col = hdrGlare(col);
   // THE PILOT'S IRIS: the forest dims with its ground
   col *= frame.extras.y;
   return vec4f(col, 1.0);

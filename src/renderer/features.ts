@@ -13,17 +13,14 @@ export interface RenderFeatures {
   haze: boolean;
   /** Hill shadows via the corner-ray field (off; plan phase 3). */
   sunShadows: boolean;
-  /** Reserved for the water mirror pass (off). */
-  waterReflections: boolean;
   /** The biome checkerboard pattern — ON: it is the ground's law. */
   checker: boolean;
 }
 
 export const DEFAULT_FEATURES: RenderFeatures = {
   relief: false,
-  glare: false,
+  glare: true,
   haze: true,
   sunShadows: false,
-  waterReflections: false,
-  checker: true,
+  checker: false,
 };

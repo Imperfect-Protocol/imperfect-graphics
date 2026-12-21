@@ -48,9 +48,9 @@ function unit(x: number, y: number, z: number):
 }
 
 export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
-  /** The classic sky — the pre-mood constants, exactly. */
+  /** High sun in the south — the classic noon sky. */
   noon: {
-    sunDir: unit(-0.88, -0.32, 0.35),
+    sunDir: unit(-0.88, 0.0, 0.35),
     zenith: [30, 46, 84],
     fog: [184, 200, 214],
     disc: [255, 253, 242],
@@ -62,7 +62,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
   },
   /** The sun low in the east, the clouds blushed pink. */
   sunrise: {
-    sunDir: unit(-0.75, -0.65, 0.12),
+    sunDir: unit(0.0, 0.75, 0.12),
     zenith: [58, 44, 96],
     fog: [222, 156, 158],
     disc: [255, 214, 170],
@@ -72,9 +72,9 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     cloud: [255, 196, 208],
     grade: [255, 208, 224],
   },
-  /** The BIG orange sun setting into the horizon. */
+  /** The BIG orange sun setting into the west horizon. */
   sunset: {
-    sunDir: unit(-0.62, -0.78, 0.06),
+    sunDir: unit(0.0, -0.75, 0.06),
     zenith: [46, 38, 86],
     fog: [232, 150, 104],
     disc: [255, 140, 64],
@@ -84,9 +84,9 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     cloud: [255, 186, 150],
     grade: [255, 180, 120],
   },
-  /** The sun just gone down — violet twilight, a faint afterglow. */
+  /** The sun just gone down in the north-west — violet twilight. */
   dusk: {
-    sunDir: unit(-0.55, -0.80, -0.10),
+    sunDir: unit(0.58, -0.80, -0.10),
     zenith: [24, 28, 64],
     fog: [128, 116, 150],
     disc: [200, 180, 210],
@@ -96,9 +96,9 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     cloud: [176, 168, 196],
     grade: [238, 172, 192],
   },
-  /** The sun not yet up — cool grey, the first hint of warmth. */
+  /** The sun not yet up in the north-east — cool grey first light. */
   dawn: {
-    sunDir: unit(-0.80, -0.58, -0.08),
+    sunDir: unit(0.58, 0.80, -0.08),
     zenith: [26, 32, 70],
     fog: [150, 132, 152],
     disc: [235, 205, 215],
@@ -123,4 +123,4 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
 };
 
 /** The page's default mood — noon, the classic look. */
-export const DEFAULT_TIME_OF_DAY: TimeOfDay = "noon";
+export const DEFAULT_TIME_OF_DAY: TimeOfDay = "sunset";

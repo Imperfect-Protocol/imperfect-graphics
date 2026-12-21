@@ -20,12 +20,13 @@ struct Frame {
   fwd      : vec4f,     // xyz, w = framebuffer height, px
   params   : vec4f,     // K draw distance, tilesX, tilesY, tile px
   sunDir   : vec4f,     // the one sun's world direction
-  features : vec4f,     // haze, relief, sunShadows, waterReflections
+  features : vec4f,     // haze, relief, sunShadows, tonemap
   zenith   : vec4f,     // the sky zenith rgb, w = the disc's angular size
   fog      : vec4f,     // the horizon fog rgb, w = the sun's brightness
   sunTint  : vec4f,     // the sun's tint rgb, w = the ambient light scale
   extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
+  glare    : vec4f,     // x = HDR glare amount (0..1)
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 // the world's textures (group 0, shared by every kernel and shader):
@@ -55,6 +56,19 @@ fn gradeFilter(strength: f32) -> vec3f {
   let g = frame.grade.xyz / 255.0;
   let gm = (g.x + g.y + g.z) / 3.0;
   return mix(vec3f(1.0), g / gm, strength);
+}
+
+// HDR glare grade: when looking into the sun with glare on, lift the
+// darkness and desaturate the render (veiling glare) before exposure.
+fn hdrGlare(col : vec3f) -> vec3f {
+  let g = frame.glare.x;
+  if (g <= 0.001) {
+    return col;
+  }
+  let luma = dot(col, vec3f(0.2126, 0.7152, 0.0722));
+  var c = mix(col, vec3f(luma), 0.35 * g);
+  c = c + vec3f(0.12 * g) * (vec3f(1.0) - c);
+  return c;
 }
 
 // the checker law (ground.ts): cell 12 m at level 0, one level per

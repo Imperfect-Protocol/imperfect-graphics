@@ -35,4 +35,20 @@ export interface WorldRenderer {
    *  scales by this frame — 1.0 wide open, tightened facing the sun.
    *  The renderer carries it in the frame uniform (extras.y). */
   setExposure(level: number): void;
+
+  /** The HDR glare amount (0..1) used for the veil/desaturation grade. */
+  setGlare(level: number): void;
+
+  /** HDR brightness multiplier applied before the tone-map shoulder. */
+  setBrightness(level: number): void;
+
+  /** The lens flare family: 0 none, 1 panavision, 2 michaelbay.
+   *  Rendered in world-angular (polar) coordinates around the sun so
+   *  the three curved panes share one seamless flare. */
+  setFlare(mode: number): void;
+
+  /** The shared flare alignment (the centre pane's sun alignment):
+   *  one optical windshield means every pane renders the same flare
+   *  strength across the curved seams. */
+  setFlareAlign(align: number): void;
 }

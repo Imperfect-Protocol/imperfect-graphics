@@ -18,7 +18,7 @@ export class Light {
   /** The one sun the whole landscape obeys (land.ts SUN_DIR — the
    *  import stays on the app side; the value is identical). */
   static sun(): Light {
-    const v = [-0.88, -0.32, 0.35];
+    const v = [-0.88, 0.0, 0.35];
     const l = Math.hypot(v[0], v[1], v[2]);
     return new Light("directional",
                      [v[0] / l, v[1] / l, v[2] / l]);
