@@ -54,6 +54,8 @@ export interface WorldTextures {
   biomes: Uint8Array;      // 512², Biome values
   /** 512² RGBA8 smooth render weights: water, dry, rocky, forest. */
   smooth: Uint8Array;
+  /** 512² R8 normalized water depth (0 shallow, 1 deep). */
+  depths: Uint8Array;
 }
 
 /** Periodic value noise for the variation texture — land.ts's vnoise
@@ -302,6 +304,12 @@ export class GpuWorldRenderer implements WorldRenderer {
       usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
     });
     this.upload(smoothTexture, world.smooth, 512 * 4, 512, 512);
+    const depthTexture = dev.createTexture({
+      size: { width: 512, height: 512 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(depthTexture, world.depths, 512, 512, 512);
     const noiseTexture = dev.createTexture({
       size: { width: 256, height: 256 },
       format: "rgba8unorm",
@@ -320,9 +328,11 @@ export class GpuWorldRenderer implements WorldRenderer {
           texture: { sampleType: "uint" } },
         { binding: 3, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "float" } },
-        { binding: 4, visibility: STAGE.FRAGMENT,
+        { binding: 4, visibility: allStages,
           sampler: { type: "filtering" } },
-        { binding: 5, visibility: STAGE.FRAGMENT,
+        { binding: 5, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 6, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "float" } },
       ],
     });
@@ -339,6 +349,7 @@ export class GpuWorldRenderer implements WorldRenderer {
             magFilter: "linear", minFilter: "linear",
           }) },
         { binding: 5, resource: smoothTexture.createView() },
+        { binding: 6, resource: depthTexture.createView() },
       ],
     });
 

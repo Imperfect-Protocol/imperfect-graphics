@@ -191,13 +191,13 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // derivative) drives every box filter below — the exact CPU filter
   let wU = max(fwidth(p.x), 1e-4);
   let wV = max(fwidth(p.y), 1e-4);
-  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w);
+  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w,
+                               frame.glare.w);
   // VARIATION from the noise texture: the land mottles, the water
   // shimmers — blended by the smooth water weight
   let n = textureSample(noiseTex, noiseSamp, p.xy / 512.0);
-  let sw = textureSample(smoothTex, noiseSamp, p.xy / PERIOD);
-  let waterMix = clamp(sw.x, 0.0, 1.0);
-  col *= mix(0.90 + 0.20 * n.x, 0.94 + 0.12 * n.y, waterMix);
+  let waterMix = smoothWeightsAt(p.xy).x;
+  col *= mix(0.90 + 0.20 * n.x, 1.0, waterMix);
   // relief (optional): the surface normal against the sun, normalised
   // so the flat plain keeps its palette exactly
   if (frame.features.y > 0.5) {
@@ -211,23 +211,34 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
     col *= mix(0.38, 1.0, sh);
   }
   // WATER: procedural wavy normal shading + sun specular + sky sheen
+  let waterDetail = waterMix * clamp((1000.0 - t) / 19.0, 0.0, 1.0);
   if (waterMix > 0.001) {
     let sun = normalize(frame.sunDir.xyz);
-    let wn = waterNormal(p.xy, frame.glare.w);
-    let waterShade = 0.72 + 0.38 * max(dot(wn, sun), 0.0);
-    col *= mix(1.0, waterShade, waterMix);
+    let waterDepthM = waterDepthAt(p.xy) * 10.0;
+    let wn = waterNormal(p.xy, frame.glare.w, waterDepthM, t,
+      max(wU, wV));
+    let waterShade = (11.0 / 16.0)
+      + (5.0 / 16.0) * max(dot(wn, sun), 0.0);
+    col *= mix(1.0, waterShade, waterDetail);
     let viewDir = normalize(frame.camPos.xyz - p);
     let refl = reflect(-sun, wn);
     let rdotv = max(dot(refl, viewDir), 0.0);
-    let spec = pow(rdotv, 64.0) * 2.0 + pow(rdotv, 8.0) * 0.25;
-    let sunGate = clamp(sun.z * 3.0 + 0.35, 0.0, 1.0)
+    let spec = pow(rdotv, 61.0) * 3.0 + pow(rdotv, 7.0) * (1.0 / 2.0);
+    let sunGate = clamp(sun.z * 3.0 + 1.0 / 3.0, 0.0, 1.0)
       * clamp(frame.fog.w, 0.0, 1.0);
     let sunTint = frame.sunTint.xyz / 255.0;
-    let specColour = mix(vec3f(1.0), sunTint, 0.35);
-    col += specColour * spec * sunGate * waterMix;
+    let specColour = mix(vec3f(1.0), sunTint, 1.0 / 3.0);
+    col += specColour * spec * sunGate * waterDetail;
     let fresnel = pow(1.0 - max(dot(wn, viewDir), 0.0), 4.0);
-    let skyRefl = mix(frame.fog.xyz, frame.zenith.xyz, 0.35) / 255.0;
-    col += skyRefl * fresnel * 0.18 * sunGate * waterMix;
+    let skyRefl = mix(frame.fog.xyz, frame.zenith.xyz, 1.0 / 3.0) / 255.0;
+    col += skyRefl * fresnel * (1.0 / 5.0) * sunGate * waterDetail;
+    // Procedural shore lace: foam only where the heightmap is shallow.
+    let shoreGate = clamp(1.0 - waterDepthM / 3.0, 0.0, 1.0);
+    let lace = waterValue(waterPrimeRot(p.xy, 17.0) * 17.0
+      + vec2f(frame.glare.w / 7.0, -frame.glare.w / 11.0), 757u);
+    let foam = shoreGate
+      * clamp((lace - 3.0 / 5.0) * 5.0, 0.0, 1.0) * waterDetail;
+    col += vec3f(233.0, 241.0, 251.0) / 255.0 * foam * (1.0 / 3.0);
   }
   // the mood's ambient: the whole composed ground (checker, roads,
   // runway, relief) dims with the hour — before the haze, which
@@ -241,7 +252,12 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   if (frame.features.x > 0.5) {
     let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
-    col = mix(col, frame.fog.xyz / 255.0, mixF);
+    // Over water the haze is water fog (deep blue), never terrain fog.
+    let waterFog = mix(vec3f(23.0, 53.0, 89.0) / 255.0,
+                       vec3f(13.0, 31.0, 59.0) / 255.0,
+                       waterDepthAt(p.xy));
+    let hazeTarget = mix(frame.fog.xyz / 255.0, waterFog, waterMix);
+    col = mix(col, hazeTarget, mixF);
   }
   // HDR glare: lift darkness and desaturate when looking into the sun
   col = hdrGlare(col);
