@@ -41,7 +41,7 @@ export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 10240 m
 const SHADOW_PERIOD = 8192.0;
 const SHADOW_CELL = 12.0;
 const SHADOW_LEVELS = 6;
-const SHADOW_REACH = 1000.0;
+const SHADOW_REACH = 2000.0;
 const SHADOW_STEP = 16.0;
 const SHADOW_BIAS = 0.25;
 
@@ -99,9 +99,9 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
 const SHADOW_WGSL = /* wgsl */ `
 @group(1) @binding(0) var shadowOut : texture_storage_2d<r32float, write>;
 
-// One thread per shadow-field grid vertex. Cast a short ray from the
-// terrain height at that vertex toward the sun; store 1 if it reaches
-// the sun, 0 if a hill blocks it.
+// One thread per shadow-field grid vertex. The main sun ray contributes
+// 50%; four random rays inside a 30-degree cone around the sun contribute
+// 12.5% each; store the total visibility in 0..1.
 @compute @workgroup_size(8, 8)
 fn shadowField(@builtin(global_invocation_id) gid : vec3u) {
   let dims = textureDimensions(shadowOut);
@@ -117,19 +117,43 @@ fn shadowField(@builtin(global_invocation_id) gid : vec3u) {
     textureStore(shadowOut, vec2i(gid.xy), vec4f(0.0, 0.0, 0.0, 1.0));
     return;
   }
-  var visibility = 1.0;
-  var t = ${(SHADOW_STEP * 0.5).toFixed(1)};
-  while (t < ${SHADOW_REACH.toFixed(1)}) {
-    let q = vec3f(p.x + dir.x * t, p.y + dir.y * t,
-                  h + ${SHADOW_BIAS.toFixed(2)} + dir.z * t);
-    if (q.z > 305.0) {
-      break;                          // above the tallest terrain
+  let up = vec3f(0.0, 0.0, 1.0);
+  let bx = normalize(cross(dir, up));
+  let by = cross(dir, bx);
+  let coneCos = cos(30.0 * DEG);
+  let ix = i32(gid.x);
+  let iy = i32(gid.y);
+  var visibility = 0.0;
+  for (var j = 0; j < 5; j++) {
+    var rdir = dir;
+    var weight = 0.5;
+    if (j > 0) {
+      let u = (f32(j - 1) + hash01v(ix, iy, 101 + j * 2)) / 4.0;
+      let phi = hash01v(ix, iy, 102 + j * 2) * TAU;
+      let cosTheta = 1.0 - u * (1.0 - coneCos);
+      let sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+      rdir = normalize(dir * cosTheta
+        + (bx * cos(phi) + by * sin(phi)) * sinTheta);
+      weight = 0.125;
     }
-    if (q.z < heightAt(q.xy)) {
-      visibility = 0.0;
-      break;
+    if (rdir.z <= 0.0) {
+      continue;
     }
-    t += ${SHADOW_STEP.toFixed(1)};
+    var rayVis = 1.0;
+    var t = ${(SHADOW_STEP * 0.5).toFixed(1)};
+    while (t < ${SHADOW_REACH.toFixed(1)}) {
+      let q = vec3f(p.x + rdir.x * t, p.y + rdir.y * t,
+                    h + ${SHADOW_BIAS.toFixed(2)} + rdir.z * t);
+      if (q.z > 305.0) {
+        break;                          // above the tallest terrain
+      }
+      if (q.z < heightAt(q.xy)) {
+        rayVis = 0.0;
+        break;
+      }
+      t += ${SHADOW_STEP.toFixed(1)};
+    }
+    visibility += weight * rayVis;
   }
   textureStore(shadowOut, vec2i(gid.xy), vec4f(visibility, 0.0, 0.0, 1.0));
 }
@@ -193,10 +217,10 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   let wV = max(fwidth(p.y), 1e-4);
   var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w,
                                frame.glare.w);
+  let waterMix = smoothWeightsAt(p.xy).x;
   // VARIATION from the noise texture: the land mottles, the water
   // shimmers — blended by the smooth water weight
   let n = textureSample(noiseTex, noiseSamp, p.xy / 512.0);
-  let waterMix = smoothWeightsAt(p.xy).x;
   col *= mix(0.90 + 0.20 * n.x, 1.0, waterMix);
   // relief (optional): the surface normal against the sun, normalised
   // so the flat plain keeps its palette exactly
@@ -211,7 +235,7 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
     col *= mix(0.38, 1.0, sh);
   }
   // WATER: procedural wavy normal shading + sun specular + sky sheen
-  let waterDetail = waterMix * clamp((1000.0 - t) / 19.0, 0.0, 1.0);
+  let waterDetail = waterMix * clamp((1400.0 - t) / 140.0, 0.0, 1.0);
   if (waterMix > 0.001) {
     let sun = normalize(frame.sunDir.xyz);
     let waterDepthM = waterDepthAt(p.xy) * 10.0;

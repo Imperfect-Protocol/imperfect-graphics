@@ -26,9 +26,9 @@ import type { TileIndexMap } from "./tile-index";
 import { FAR_HALF } from "./terrain-quads";   // the shared haze law's extent
 
 /** Tree instance slots (the dense-forest worst case in the region). */
-export const TREE_MAX = 8192;
+export const TREE_MAX = 32768;
 /** The planting region's half-extent around the camera, m. */
-const REGION = 768.0;
+const REGION = 1536.0;
 /** The planting lattice, m (land.ts SP). */
 const LATTICE = 20.0;
 const GEN_WGSL = /* wgsl */ `
@@ -139,12 +139,13 @@ fn treeVs(@location(0) p : vec3f,
 @fragment
 fn treeFs(v : TreeVOut) -> @location(0) vec4f {
   let t = distance(v.world, frame.camPos.xyz);
-  // the canopy: two greens mixed by the instance's hash
-  var col = mix(vec3f(0.10, 0.17, 0.07), vec3f(0.15, 0.26, 0.10),
-                v.shade);
-  // VARIATION from the noise texture — every canopy its own mottle
+  // the canopy: #040500 .. #101703 picked by hash + noise
   let n = textureSample(noiseTex, noiseSamp, v.world.xy / 512.0);
-  col *= 0.80 + 0.40 * n.x;
+  let pick = clamp(0.5 * v.shade + 0.5 * n.x, 0.0, 1.0);
+  let strength = clamp((2000.0 - t) / 1800.0, 0.0, 1.0);
+  let shade = mix(1.0, pick, strength);
+  var col = mix(vec3f(4.0, 5.0, 0.0) / 255.0,
+                vec3f(16.0, 23.0, 3.0) / 255.0, shade);
   // the one sun's lambert, flat-shaded per cone facet
   let ndl = max(0.0, dot(normalize(v.normal), frame.sunDir.xyz));
   col *= 0.55 + 0.45 * ndl;
