@@ -252,7 +252,7 @@ const SHADE_SUN    : f32 = 0.22;
 
 // the biome palettes (ground.ts PAIRS): [dark, bright] per biome
 const PALETTES = array<vec3f, 10>(
-  vec3f(64.0, 83.0, 0.0), vec3f(91.0, 73.0, 0.0),      // Grass #405300..#5b4900
+  vec3f(32.0, 43.0, 0.0), vec3f(135.0, 145.0, 0.0),   // Grass #202b00..#879100
   vec3f(38.0, 35.0, 9.0), vec3f(110.0, 78.0, 25.0),    // Mud #262309..#6e4e19
   vec3f(80.0, 73.0, 35.0), vec3f(158.0, 136.0, 100.0), // Rock #504923..#9e8864
   vec3f(4.0, 5.0, 0.0), vec3f(16.0, 23.0, 3.0),        // Forest/Trees #040500..#101703
@@ -262,18 +262,33 @@ const PALETTES = array<vec3f, 10>(
 // Noise pick in [0, 1] for the biome colour range.
 fn colourPick(p: vec2f, biome: i32) -> f32 {
   let q = p / 19.0 + vec2f(f32(biome) * 3.0, f32(biome) * 5.0);
-  let w1 = waterValue(waterPrimeRot(q, 3.0) * 3.0, 901u);
-  let w2 = waterValue(waterPrimeRot(q, 7.0) * 7.0, 907u);
+  // Mud (1), Grass (0) and Rock (2) use 10x higher frequencies.
+  let mul = select(10.0, 1.0, biome == 3);
+  let w1 = waterValue(waterPrimeRot(q, 3.0) * (3.0 * mul), 901u);
+  let w2 = waterValue(waterPrimeRot(q, 7.0) * (7.0 * mul), 907u);
   let m = (3.0 * w1 + 7.0 * w2) / 10.0;
   return clamp((m - 0.2) / 0.6, 0.0, 1.0);
 }
 
+const GRASS_STOPS = array<vec3f, 4>(
+  vec3f(32.0, 43.0, 0.0),    // #202b00
+  vec3f(64.0, 83.0, 0.0),    // #405300
+  vec3f(91.0, 73.0, 0.0),    // #5b4900
+  vec3f(135.0, 145.0, 0.0),  // #879100
+);
+
 fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
-  let lo = PALETTES[biome * 2] / 255.0;
-  let hi = PALETTES[biome * 2 + 1] / 255.0;
-  // Noise strength: 100% under 100 m, 0% beyond 1 km (bright colour).
+  // Noise strength: 100% under 200 m, 0% beyond 2 km (bright colour).
   let strength = clamp((2000.0 - dist) / 1800.0, 0.0, 1.0);
   let t = mix(1.0, colourPick(p, biome), strength);
+  if (biome == 0) {
+    let x = clamp(t, 0.0, 1.0) * 3.0;
+    let i = min(i32(floor(x)), 2);
+    let f = x - f32(i);
+    return mix(GRASS_STOPS[i], GRASS_STOPS[i + 1], f) / 255.0;
+  }
+  let lo = PALETTES[biome * 2] / 255.0;
+  let hi = PALETTES[biome * 2 + 1] / 255.0;
   return mix(lo, hi, t);
 }
 

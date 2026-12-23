@@ -502,10 +502,12 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setParams(K, Math.ceil(this.fbW / TILE_PX),
                           Math.ceil(this.fbH / TILE_PX), TILE_PX);
     this.record.setSunDir(this.mood.sunDir);
+    this.terrain.setShadow(eyeLevel, this.mood.sunDir,
+                           this.features.sunShadows);
     this.record.setFeatures([
       this.features.haze ? 1 : 0, this.features.relief ? 1 : 0,
       this.features.sunShadows ? 1 : 0,
-      0,
+      this.terrain.shadowBlendFactor,
     ]);
     this.record.setZenith(this.mood.zenith, this.mood.discSize);
     this.record.setFog(this.mood.fog, this.mood.brightness);
@@ -521,8 +523,6 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
       new Float32Array([this.brightness, this.flareMode,
                         this.flareAlign, 0]));
-    this.terrain.setShadow(eyeLevel, this.mood.sunDir,
-                           this.features.sunShadows);
     this.tiles.clear();
 
     // phase one: the kernel queue — generation + the index map, one

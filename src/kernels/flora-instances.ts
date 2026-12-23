@@ -16,6 +16,7 @@ import { GpuBuffer } from "../core/kernel-queue";
 import type { KernelQueue } from "../core/kernel-queue";
 import { WGSL_CHECKER, WGSL_COMMON } from "../core/wgsl";
 import { ConeGeometry } from "../geometries/cone";
+import { BoulderGeometry } from "../geometries/boulder";
 import { RenderClump } from "../scene/scene";
 import type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuComputePipeline,
@@ -38,7 +39,10 @@ struct GenConsts { region : f32, lattice : f32, pad0 : u32, pad1 : u32 };
 @group(1) @binding(0) var<storage, read_write> trees : array<Tree>;
 @group(1) @binding(1) var<storage, read_write> treeCount : atomic<u32>;
 @group(1) @binding(2) var<storage, read> consts : GenConsts;
+@group(1) @binding(3) var<storage, read_write> boulders : array<Tree>;
+@group(1) @binding(4) var<storage, read_write> boulderCount : atomic<u32>;
 const TREE_MAX : u32 = ${TREE_MAX};
+const BOULDER_MAX : u32 = 8192u;
 
 // the tree density per biome (land.ts TREE_DENSITY):
 // forest .85, grass .02, dry .008, rocky and water bare
@@ -70,15 +74,39 @@ fn floraGen(@builtin(global_invocation_id) gid : vec3u) {
   let centre = vec2f((f32(lx) + 0.5) * consts.lattice,
                      (f32(ly) + 0.5) * consts.lattice);
   let biome = biomeAt(centre);
+  let x0 = frame.camPos.x - consts.region;
+  let x1 = frame.camPos.x + consts.region;
+  let y0 = frame.camPos.y - consts.region;
+  let y1 = frame.camPos.y + consts.region;
+  if (biome == 2u) {
+    // Rocky terrain: scatter boulders of different shapes and sizes.
+    if (hash01v(lx, ly, 41) >= 0.10) {
+      return;
+    }
+    let bx = (f32(lx) + 0.15 + 0.7 * hash01v(lx, ly, 42)) * consts.lattice;
+    let by = (f32(ly) + 0.15 + 0.7 * hash01v(lx, ly, 43)) * consts.lattice;
+    if (bx < x0 || bx > x1 || by < y0 || by > y1
+        || excluded(bx, by) || biomeAt(vec2f(bx, by)) != 2u) {
+      return;
+    }
+    let slot = atomicAdd(&boulderCount, 1u);
+    if (slot >= BOULDER_MAX) {
+      return;
+    }
+    boulders[slot] = Tree(
+      bx, by, heightAt(vec2f(bx, by)),
+      1.0 + 2.2 * hash01v(lx, ly, 45),
+      1.2 + 2.4 * hash01v(lx, ly, 44),
+      hash01v(lx, ly, 48),
+      hash01v(lx, ly, 46),
+      hash01v(lx, ly, 47));
+    return;
+  }
   if (hash01v(lx, ly, 1) >= TREE_DENSITY[biome]) {
     return;
   }
   let x = (f32(lx) + 0.15 + 0.7 * hash01v(lx, ly, 2)) * consts.lattice;
   let y = (f32(ly) + 0.15 + 0.7 * hash01v(lx, ly, 3)) * consts.lattice;
-  let x0 = frame.camPos.x - consts.region;
-  let x1 = frame.camPos.x + consts.region;
-  let y0 = frame.camPos.y - consts.region;
-  let y1 = frame.camPos.y + consts.region;
   if (x < x0 || x > x1 || y < y0 || y > y1 || excluded(x, y)) {
     return;
   }
@@ -167,18 +195,87 @@ fn treeFs(v : TreeVOut) -> @location(0) vec4f {
 }
 `;
 
+const BOULDER_DRAW_WGSL = /* wgsl */ `
+struct BoulderVOut {
+  @builtin(position) pos : vec4f,
+  @location(0) world : vec3f,
+  @location(1) normal : vec3f,
+  @location(2) shade : f32,
+};
+@group(1) @binding(0) var<storage, read> bFlags : array<u32>;
+
+@vertex
+fn boulderVs(@location(0) p : vec3f,
+             @location(1) n : vec3f,
+             @location(2) a : vec4f,   // x, y, z, h
+             @location(3) b : vec4f,   // r, shade, kind, pad
+             @builtin(instance_index) ii : u32) -> BoulderVOut {
+  var out : BoulderVOut;
+  if (bFlags[ii] == 0u) {
+    out.pos = vec4f(0.0, 0.0, 0.5, 1.0);
+    out.world = vec3f(0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.shade = 0.0;
+    return out;
+  }
+  let ang = b.z * TAU;
+  let c = cos(ang);
+  let s = sin(ang);
+  let seed = b.z * 17.0 + b.w * 31.0;
+  let lump = 1.0 + 0.16 * sin(p.x * 7.0 + seed) * cos(p.y * 5.0 - seed);
+  var q = p * lump;
+  q.x *= (0.75 + 0.5 * b.w) * b.x;
+  q.y *= (0.75 + 0.5 * b.z) * b.x;
+  q.z *= a.w * 0.5;
+  let rx = q.x * c - q.y * s;
+  let ry = q.x * s + q.y * c;
+  out.world = a.xyz + vec3f(rx, ry, q.z + a.w * 0.35);
+  let nx = n.x * c - n.y * s;
+  let ny = n.x * s + n.y * c;
+  out.normal = normalize(vec3f(nx, ny, n.z));
+  out.shade = b.y;
+  out.pos = frame.viewProj * vec4f(out.world, 1.0);
+  return out;
+}
+
+@fragment
+fn boulderFs(v : BoulderVOut) -> @location(0) vec4f {
+  let t = distance(v.world, frame.camPos.xyz);
+  var col = biomeColour(v.world.xy, 2, t);
+  let ndl = max(0.0, dot(normalize(v.normal), frame.sunDir.xyz));
+  col *= 0.55 + 0.45 * ndl;
+  col *= frame.sunTint.w;
+  col *= gradeFilter(frame.grade.w);
+  if (frame.features.x > 0.5) {
+    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
+                     / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
+    col = mix(col, frame.fog.xyz / 255.0, mixF);
+  }
+  col = hdrGlare(col);
+  col *= frame.extras.y;
+  return vec4f(col, 1.0);
+}
+`;
+
 export class FloraClump extends RenderClump {
   private readonly cone = new ConeGeometry(8);
+  private readonly boulder = new BoulderGeometry();
   private readonly genPipeline: WgpuComputePipeline;
   private readonly renderPipeline: WgpuRenderPipeline;
+  private readonly boulderPipeline: WgpuRenderPipeline;
   private readonly genLayout: WgpuBindGroupLayout;
   private readonly drawLayout: WgpuBindGroupLayout;
   readonly treeCountBuf: GpuBuffer;
+  readonly boulderCountBuf: GpuBuffer;
   private readonly genGroup: WgpuBindGroup;
   private readonly indexGroup: WgpuBindGroup;
+  private readonly boulderIndexGroup: WgpuBindGroup;
   private readonly drawGroup: WgpuBindGroup;
+  private readonly boulderDrawGroup: WgpuBindGroup;
   private readonly instances: GpuBuffer;
   private readonly flags: GpuBuffer;
+  private readonly boulders: GpuBuffer;
+  private readonly boulderFlags: GpuBuffer;
   private readonly zeroWord = new Uint32Array(1);
 
   constructor(private readonly gpu: GpuDevice,
@@ -198,6 +295,10 @@ export class FloraClump extends RenderClump {
           buffer: { type: "storage" } },
         { binding: 2, visibility: STAGE.COMPUTE,
           buffer: { type: "read-only-storage" } },
+        { binding: 3, visibility: STAGE.COMPUTE,
+          buffer: { type: "storage" } },
+        { binding: 4, visibility: STAGE.COMPUTE,
+          buffer: { type: "storage" } },
       ],
     });
     this.genPipeline = dev.createComputePipeline({
@@ -254,12 +355,52 @@ export class FloraClump extends RenderClump {
       },
     });
 
+    this.boulderPipeline = dev.createRenderPipeline({
+      layout: dev.createPipelineLayout({
+        bindGroupLayouts: [group0Layout, this.drawLayout],
+      }),
+      vertex: {
+        module: dev.createShaderModule({
+          code: WGSL_COMMON + BOULDER_DRAW_WGSL,
+        }),
+        entryPoint: "boulderVs",
+        buffers: [
+          { arrayStride: this.boulder.stride, attributes: [
+            { shaderLocation: 0, offset: 0, format: "float32x3" },
+            { shaderLocation: 1, offset: 12, format: "float32x3" },
+          ] },
+          { arrayStride: 32, stepMode: "instance", attributes: [
+            { shaderLocation: 2, offset: 0, format: "float32x4" },
+            { shaderLocation: 3, offset: 16, format: "float32x4" },
+          ] },
+        ],
+      },
+      fragment: {
+        module: dev.createShaderModule({
+          code: WGSL_COMMON + BOULDER_DRAW_WGSL,
+        }),
+        entryPoint: "boulderFs",
+        targets: [{ format: canvasFormat }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: true,
+        depthCompare: "less",
+      },
+    });
+
     // --- the instance set ---------------------------------------------
     this.instances = GpuBuffer.create(gpu, TREE_MAX * 32,
                                       BUF.STORAGE | BUF.VERTEX);
     this.flags = GpuBuffer.create(gpu, TREE_MAX * 4, BUF.STORAGE);
     this.treeCountBuf = GpuBuffer.create(gpu, 4, BUF.STORAGE
                                             | BUF.COPY_DST);
+    this.boulders = GpuBuffer.create(gpu, 8192 * 32,
+                                     BUF.STORAGE | BUF.VERTEX);
+    this.boulderFlags = GpuBuffer.create(gpu, 8192 * 4, BUF.STORAGE);
+    this.boulderCountBuf = GpuBuffer.create(gpu, 4, BUF.STORAGE
+                                               | BUF.COPY_DST);
     const consts = new Float32Array([REGION, LATTICE, 0, 0]);
     const constsBuf = GpuBuffer.seeded(gpu, consts, BUF.STORAGE);
     this.genGroup = dev.createBindGroup({
@@ -268,14 +409,25 @@ export class FloraClump extends RenderClump {
         { binding: 0, resource: { buffer: this.instances.raw } },
         { binding: 1, resource: { buffer: this.treeCountBuf.raw } },
         { binding: 2, resource: { buffer: constsBuf.raw } },
+        { binding: 3, resource: { buffer: this.boulders.raw } },
+        { binding: 4, resource: { buffer: this.boulderCountBuf.raw } },
       ],
     });
     this.indexGroup = tiles.treeGroup(this.instances, this.flags,
                                       this.treeCountBuf);
+    this.boulderIndexGroup = tiles.treeGroup(this.boulders,
+                                             this.boulderFlags,
+                                             this.boulderCountBuf);
     this.drawGroup = dev.createBindGroup({
       layout: this.drawLayout,
       entries: [
         { binding: 0, resource: { buffer: this.flags.raw } },
+      ],
+    });
+    this.boulderDrawGroup = dev.createBindGroup({
+      layout: this.drawLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.boulderFlags.raw } },
       ],
     });
   }
@@ -284,6 +436,7 @@ export class FloraClump extends RenderClump {
     // reset the count (a zero write; the kernel counts live), then
     // plant, then index — queued in order, one compute pass
     this.gpu.queue.writeBuffer(this.treeCountBuf.raw, 0, this.zeroWord);
+    this.gpu.queue.writeBuffer(this.boulderCountBuf.raw, 0, this.zeroWord);
     const cells = Math.ceil((2.0 * REGION) / LATTICE) + 2;
     const wg = Math.ceil(cells / 8);
     queue.enqueue(this.genPipeline, [this.group0, this.genGroup], [wg, wg, 1]);
@@ -292,6 +445,10 @@ export class FloraClump extends RenderClump {
     queue.enqueue(this.tiles.treeIndexPipeline,
                   [this.group0, this.indexGroup],
                   [idxWg, 1, 1], 1);
+    const bIdxWg = Math.ceil(8192 / 64);
+    queue.enqueue(this.tiles.treeIndexPipeline,
+                  [this.group0, this.boulderIndexGroup],
+                  [bIdxWg, 1, 1], 1);
   }
 
   override drawPass(pass: WgpuRenderPassEncoder): void {
@@ -306,5 +463,15 @@ export class FloraClump extends RenderClump {
     pass.setBindGroup(1, this.drawGroup);
     // every slot draws; the flags collapse the empty/stale/hidden ones
     pass.drawIndexed(this.cone.indexCount, TREE_MAX);
+    pass.setPipeline(this.boulderPipeline);
+    pass.setBindGroup(0, this.group0);
+    const bIndices = this.boulder.indexBufferOf(this.gpu);
+    if (bIndices !== null) {
+      pass.setIndexBuffer(bIndices.raw, "uint32");
+    }
+    pass.setVertexBuffer(0, this.boulder.vertexBufferOf(this.gpu).raw);
+    pass.setVertexBuffer(1, this.boulders.raw);
+    pass.setBindGroup(1, this.boulderDrawGroup);
+    pass.drawIndexed(this.boulder.indexCount, 8192);
   }
 }
