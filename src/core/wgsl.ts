@@ -26,7 +26,7 @@ struct Frame {
   sunTint  : vec4f,     // the sun's tint rgb, w = the ambient light scale
   extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
-  glare    : vec4f,     // x = HDR glare amount (0..1)
+  glare    : vec4f,     // x = HDR glare amount, z = saturation, w = time s
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 // the world's textures (group 0, shared by every kernel and shader):
@@ -37,6 +37,7 @@ struct Frame {
 @group(0) @binding(3) var noiseTex : texture_2d<f32>;
 @group(0) @binding(4) var noiseSamp : sampler;
 @group(0) @binding(5) var smoothTex : texture_2d<f32>;
+@group(0) @binding(6) var depthTex : texture_2d<f32>;
 
 // --- the world's constants (land.ts / ground.ts / cockpit.ts) ------
 const TEX   : i32 = 512;      // the map's side, texels
@@ -57,6 +58,170 @@ fn gradeFilter(strength: f32) -> vec3f {
   let g = frame.grade.xyz / 255.0;
   let gm = (g.x + g.y + g.z) / 3.0;
   return mix(vec3f(1.0), g / gm, strength);
+}
+
+const DEG: f32 = 0.017453292519943295;
+const TAU: f32 = 6.283185307179586;
+
+// Rotate world coordinates into a wave's own frame.
+fn waterRot(p: vec2f, angle: f32) -> vec2f {
+  let c = cos(angle);
+  let s = sin(angle);
+  return vec2f(p.x * c + p.y * s, -p.x * s + p.y * c);
+}
+
+// Water: a procedural wavy normal map from the six exact wavelengths
+// and angles. Each frequency animates its own phase.
+fn waterWave(p: vec2f, k: vec2f, speed: f32, t: f32,
+             phase0: f32) -> vec2f {
+  let phase = dot(p, k) + t * speed + phase0;
+  return vec2f(sin(phase), cos(phase));
+}
+
+fn waterNormal(p: vec2f, t: f32, depthM: f32, dist: f32,
+                footprint: f32) -> vec3f {
+  // Exact six water wavelengths, angles and eye-distance ranges:
+  // 50cm @50m 0deg, 70cm @70m 11deg, 110cm @110m 23deg,
+  // 3m @300m 35deg, 5m @500m 47deg, 7m @700m 61deg.
+  let d = clamp(depthM / 10.0, 0.0, 1.0);
+  let dir1 = vec2f(cos(0.0 * DEG), sin(0.0 * DEG));
+  let k1 = dir1 * (TAU / 0.5);
+  let dir2 = vec2f(cos(11.0 * DEG), sin(11.0 * DEG));
+  let k2 = dir2 * (TAU / 0.7);
+  let dir3 = vec2f(cos(23.0 * DEG), sin(23.0 * DEG));
+  let k3 = dir3 * (TAU / 1.1);
+  let dir4 = vec2f(cos(35.0 * DEG), sin(35.0 * DEG));
+  let k4 = dir4 * (TAU / 3.0);
+  let dir5 = vec2f(cos(47.0 * DEG), sin(47.0 * DEG));
+  let k5 = dir5 * (TAU / 5.0);
+  let dir6 = vec2f(cos(61.0 * DEG), sin(61.0 * DEG));
+  let k6 = dir6 * (TAU / 7.0);
+  let w1 = waterWave(p, k1, 2.0, t, 3.0);
+  let w2 = waterWave(p, k2, 3.0, t, 5.0);
+  let w3 = waterWave(p, k3, 5.0, t, 7.0);
+  let w4 = waterWave(p, k4, 7.0, t, 11.0);
+  let w5 = waterWave(p, k5, 11.0, t, 13.0);
+  let w6 = waterWave(p, k6, 13.0, t, 17.0);
+  let h1 = clamp((100.0 - dist) / 10.0, 0.0, 1.0)
+    * clamp(1.0 - d * 1.1 / 0.5, 0.0, 1.0)
+    * clamp(1.0 - footprint * 2.0 / 0.5, 0.0, 1.0);
+  let h2 = clamp((140.0 - dist) / 14.0, 0.0, 1.0)
+    * clamp(1.0 - d * 1.1 / 0.7, 0.0, 1.0)
+    * clamp(1.0 - footprint * 2.0 / 0.7, 0.0, 1.0);
+  let h3 = clamp((220.0 - dist) / 22.0, 0.0, 1.0)
+    * clamp(1.0 - d * 1.1 / 1.1, 0.0, 1.0)
+    * clamp(1.0 - footprint * 2.0 / 1.1, 0.0, 1.0);
+  let h4 = clamp((600.0 - dist) / 60.0, 0.0, 1.0)
+    * 1.0
+    * clamp(1.0 - footprint * 2.0 / 3.0, 0.0, 1.0);
+  let h5 = clamp((1000.0 - dist) / 100.0, 0.0, 1.0)
+    * 1.0
+    * clamp(1.0 - footprint * 2.0 / 5.0, 0.0, 1.0);
+  let h6 = clamp((1400.0 - dist) / 140.0, 0.0, 1.0)
+    * 1.0
+    * clamp(1.0 - footprint * 2.0 / 7.0, 0.0, 1.0);
+  let dx = dir1.x * w1.y * 19.0 * h1
+         + dir2.x * w2.y * 17.0 * h2
+         + dir3.x * w3.y * 13.0 * h3
+         + dir4.x * w4.y * 11.0 * h4
+         + dir5.x * w5.y * 7.0 * h5
+         + dir6.x * w6.y * 5.0 * h6;
+  let dy = dir1.y * w1.y * 19.0 * h1
+         + dir2.y * w2.y * 17.0 * h2
+         + dir3.y * w3.y * 13.0 * h3
+         + dir4.y * w4.y * 11.0 * h4
+         + dir5.y * w5.y * 7.0 * h5
+         + dir6.y * w6.y * 5.0 * h6;
+  return normalize(vec3f(-dx / 72.0, -dy / 72.0, 1.0));
+}
+
+// Infinite hash-lattice noise: no tiling, no checker. Prime-frequency
+// octaves below are evaluated at their own animated phase.
+fn waterHash(ix: i32, iy: i32, salt: u32) -> f32 {
+  var h = bitcast<u32>(ix) * 374761393u
+        + bitcast<u32>(iy) * 668265263u
+        + salt * 2246822519u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  h = h ^ (h >> 16u);
+  return f32(h) / 4294967296.0;
+}
+
+fn waterValue(p: vec2f, salt: u32) -> f32 {
+  let i = vec2i(floor(p));
+  let f = p - vec2f(i);
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let a = waterHash(i.x, i.y, salt);
+  let b = waterHash(i.x + 1, i.y, salt);
+  let c = waterHash(i.x, i.y + 1, salt);
+  let d = waterHash(i.x + 1, i.y + 1, salt);
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn waterPrimeRot(p: vec2f, prime: f32) -> vec2f {
+  let angle = prime * 2.0;                 // each prime at its own angle
+  let c = cos(angle);
+  let s = sin(angle);
+  return vec2f(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+// Irregular blotchy texture for grass and mud: same prime value-noise
+// lattice as water. Rendered up to 600 m from the aircraft, then flat.
+fn landMottle(p: vec2f, dist: f32) -> f32 {
+  let q = p / 19.0;
+  let w1 = waterValue(waterPrimeRot(q, 7.0) * 7.0, 821u);
+  let w2 = waterValue(waterPrimeRot(q, 17.0) * 17.0, 823u);
+  let w3 = waterValue(waterPrimeRot(q, 47.0) * 47.0, 827u);
+  let m = (7.0 * w1 + 17.0 * w2 + 47.0 * w3) / 71.0;
+  let gate = clamp((600.0 - dist) / 19.0, 0.0, 1.0);
+  return mix(1.0, (7.0 / 10.0) + m * (3.0 / 5.0), gate);
+}
+
+// Water colour: same smoothstep value-noise approach as the terrain
+// heightmap, just much tinier — infinite hash lattice, each prime
+// frequency at its own angle, every coefficient a prime number.
+fn waterColour(p: vec2f, t: f32, depthM: f32, dist: f32,
+                footprint: f32) -> vec3f {
+  let d = clamp(depthM / 10.0, 0.0, 1.0);
+  let w1 = waterValue(waterRot(p, 0.0 * DEG) / 0.5
+    + vec2f(2.0 + t / 3.0, 3.0 + t / 5.0), 719u);
+  let w2 = waterValue(waterRot(p, 11.0 * DEG) / 0.7
+    + vec2f(3.0 + t / 5.0, 5.0 + t / 7.0), 727u);
+  let w3 = waterValue(waterRot(p, 23.0 * DEG) / 1.1
+    + vec2f(5.0 + t / 7.0, 7.0 + t / 11.0), 733u);
+  let w4 = waterValue(waterRot(p, 35.0 * DEG) / 3.0
+    + vec2f(7.0 + t / 11.0, 11.0 + t / 13.0), 739u);
+  let w5 = waterValue(waterRot(p, 47.0 * DEG) / 5.0
+    + vec2f(11.0 + t / 13.0, 13.0 + t / 17.0), 743u);
+  let w6 = waterValue(waterRot(p, 61.0 * DEG) / 7.0
+    + vec2f(13.0 + t / 17.0, 17.0 + t / 19.0), 751u);
+  let h1 = clamp((100.0 - dist) / 10.0, 0.0, 1.0)
+    * clamp(1.0 - d * 1.1 / 0.5, 0.0, 1.0)
+    * clamp(1.0 - footprint * 2.0 / 0.5, 0.0, 1.0);
+  let h2 = clamp((140.0 - dist) / 14.0, 0.0, 1.0)
+    * clamp(1.0 - d * 1.1 / 0.7, 0.0, 1.0)
+    * clamp(1.0 - footprint * 2.0 / 0.7, 0.0, 1.0);
+  let h3 = clamp((220.0 - dist) / 22.0, 0.0, 1.0)
+    * clamp(1.0 - d * 1.1 / 1.1, 0.0, 1.0)
+    * clamp(1.0 - footprint * 2.0 / 1.1, 0.0, 1.0);
+  let h4 = clamp((600.0 - dist) / 60.0, 0.0, 1.0)
+    * 1.0
+    * clamp(1.0 - footprint * 2.0 / 3.0, 0.0, 1.0);
+  let h5 = clamp((1000.0 - dist) / 100.0, 0.0, 1.0)
+    * 1.0
+    * clamp(1.0 - footprint * 2.0 / 5.0, 0.0, 1.0);
+  let h6 = clamp((1400.0 - dist) / 140.0, 0.0, 1.0)
+    * 1.0
+    * clamp(1.0 - footprint * 2.0 / 7.0, 0.0, 1.0);
+  let total = 19.0 * h1 + 17.0 * h2 + 13.0 * h3 + 11.0 * h4 + 7.0 * h5 + 5.0 * h6;
+  let blend = (19.0 * h1 * w1
+    + 17.0 * h2 * w2
+    + 13.0 * h3 * w3
+    + 11.0 * h4 * w4
+    + 7.0 * h5 * w5
+    + 5.0 * h6 * w6) / max(total, 2.0);
+  let shallowTint = vec3f(23.0, 53.0, 89.0) / 255.0;
+  let deepTint = vec3f(13.0, 31.0, 59.0) / 255.0;
+  let tint = mix(shallowTint, deepTint, d);
+  return tint * (2.0 / 3.0 + clamp(blend, 0.0, 1.0) / 5.0);
 }
 
 // HDR glare grade: when looking into the sun with glare on, lift the
@@ -87,12 +252,45 @@ const SHADE_SUN    : f32 = 0.22;
 
 // the biome palettes (ground.ts PAIRS): [dark, bright] per biome
 const PALETTES = array<vec3f, 10>(
-  vec3f(58.0, 86.0, 42.0), vec3f(74.0, 106.0, 56.0),   // Grass
-  vec3f(68.0, 50.0, 32.0), vec3f(84.0, 62.0, 40.0),   // Dry
-  vec3f(96.0, 96.0, 90.0), vec3f(112.0, 112.0, 104.0),// Rocky
-  vec3f(40.0, 66.0, 34.0), vec3f(52.0, 82.0, 42.0),   // Forest
-  vec3f(30.0, 62.0, 92.0), vec3f(42.0, 84.0, 122.0),  // Water
+  vec3f(32.0, 43.0, 0.0), vec3f(135.0, 145.0, 0.0),   // Grass #202b00..#879100
+  vec3f(38.0, 35.0, 9.0), vec3f(110.0, 78.0, 25.0),    // Mud #262309..#6e4e19
+  vec3f(80.0, 73.0, 35.0), vec3f(158.0, 136.0, 100.0), // Rock #504923..#9e8864
+  vec3f(4.0, 5.0, 0.0), vec3f(16.0, 23.0, 3.0),        // Forest/Trees #040500..#101703
+  vec3f(30.0, 62.0, 92.0), vec3f(42.0, 84.0, 122.0),   // Water
 );
+
+// Noise pick in [0, 1] for the biome colour range.
+fn colourPick(p: vec2f, biome: i32) -> f32 {
+  let q = p / 19.0 + vec2f(f32(biome) * 3.0, f32(biome) * 5.0);
+  // Mud (1), Grass (0) and Rock (2) use 10x higher frequencies.
+  let mul = select(10.0, 1.0, biome == 3);
+  let w1 = waterValue(waterPrimeRot(q, 3.0) * (3.0 * mul), 901u);
+  let w2 = waterValue(waterPrimeRot(q, 7.0) * (7.0 * mul), 907u);
+  let m = (3.0 * w1 + 7.0 * w2) / 10.0;
+  return clamp((m - 0.2) / 0.6, 0.0, 1.0);
+}
+
+const GRASS_STOPS = array<vec3f, 4>(
+  vec3f(32.0, 43.0, 0.0),    // #202b00
+  vec3f(64.0, 83.0, 0.0),    // #405300
+  vec3f(91.0, 73.0, 0.0),    // #5b4900
+  vec3f(135.0, 145.0, 0.0),  // #879100
+);
+
+fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
+  // Noise strength: 100% under 200 m, 0% beyond 2 km (bright colour).
+  let strength = clamp((2000.0 - dist) / 1800.0, 0.0, 1.0);
+  let t = mix(1.0, colourPick(p, biome), strength);
+  if (biome == 0) {
+    let x = clamp(t, 0.0, 1.0) * 3.0;
+    let i = min(i32(floor(x)), 2);
+    let f = x - f32(i);
+    return mix(GRASS_STOPS[i], GRASS_STOPS[i + 1], f) / 255.0;
+  }
+  let lo = PALETTES[biome * 2] / 255.0;
+  let hi = PALETTES[biome * 2 + 1] / 255.0;
+  return mix(lo, hi, t);
+}
 
 // the roads and the runway (ground.ts)
 const ROAD_COLOUR = vec3f(74.0, 78.0, 84.0) / 255.0;
@@ -114,11 +312,39 @@ fn hash01v(ix: i32, iy: i32, salt: i32) -> f32 {
   return f32(h) / 4294967296.0;
 }
 
+// Sharpened biome weights at a world point (water, dry, rocky, forest;
+// grass is the remainder). Cube each weight and renormalize so borders
+// between terrain textures and water stay crisp instead of blurry.
+fn smoothWeightsAt(p : vec2f) -> vec4f {
+  let raw = textureSampleLevel(smoothTex, noiseSamp, p / PERIOD, 0.0);
+  let w = vec4f(clamp(raw.x, 0.0, 1.0), clamp(raw.y, 0.0, 1.0),
+                clamp(raw.z, 0.0, 1.0), clamp(raw.w, 0.0, 1.0));
+  let grass = max(0.0, 1.0 - w.x - w.y - w.z - w.w);
+  let p3 = w * w * w;
+  let g3 = grass * grass * grass;
+  let total = max(p3.x + p3.y + p3.z + p3.w + g3, 1e-6);
+  return p3 / total;
+}
+
+// Water weight at a world point (channel 0 of smoothTex, sharpened).
+fn waterWeightAt(p : vec2f) -> f32 {
+  return smoothWeightsAt(p).x;
+}
+
+// Normalized water depth at a world point (0 shallow, 1 deep).
+fn waterDepthAt(p : vec2f) -> f32 {
+  return clamp(textureSampleLevel(depthTex, noiseSamp, p / PERIOD, 0.0).r,
+               0.0, 1.0);
+}
+
 // --- the terrain's height, hermite-interpolated (land.ts) -----------
 // Reads the height texture exactly as the CPU heightAt reads HEIGHT:
 // texel-space - 0.5, floor, smoothstep weights, 2x2 bilinear, wrapped
-// by the mask (512 is a power of two).
+// by the mask (512 is a power of two). Water is flat at level 0.
 fn heightAt(p: vec2f) -> f32 {
+  if (waterWeightAt(p) > 0.02) {
+    return 0.0;
+  }
   let g = p / TEXEL - vec2f(0.5);
   let i = floor(g);
   let s = g - i;
@@ -309,19 +535,31 @@ fn groundColour(p: vec2f, wU: f32, wV: f32, distance: f32,
 // then paint roads/runway on top. This is the smooth colour law shared
 // by the GPU terrain shader (SyndiNERD's smoothstep transitions).
 fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
-                      level : f32) -> vec3f {
-  let sw = textureSample(smoothTex, noiseSamp, p / PERIOD);
-  let wWater = clamp(sw.x, 0.0, 1.0);
-  let wDry = clamp(sw.y, 0.0, 1.0);
-  let wRocky = clamp(sw.z, 0.0, 1.0);
-  let wForest = clamp(sw.w, 0.0, 1.0);
+                      level : f32, time : f32) -> vec3f {
+  let sw = smoothWeightsAt(p);
+  let wWater = sw.x;
+  let wDry = sw.y;
+  let wRocky = sw.z;
+  let wForest = sw.w;
   let wGrass = max(0.0, 1.0 - wWater - wDry - wRocky - wForest);
   let w = max(wU, wV);
-  var colour = checkerColour(p.x, p.y, w, 0, level) * wGrass
-             + checkerColour(p.x, p.y, w, 1, level) * wDry
-             + checkerColour(p.x, p.y, w, 2, level) * wRocky
-             + checkerColour(p.x, p.y, w, 3, level) * wForest
-             + checkerColour(p.x, p.y, w, 4, level) * wWater;
+  let waterDepth = waterDepthAt(p) * 10.0;
+  let fp = max(wU, wV);
+  let waterCol = waterColour(p, time, waterDepth, distance, fp);
+  let mudCol = biomeColour(p, 1, distance);
+  let waterOpacity = clamp(waterDepth / 5.0, 0.0, 1.0);
+  let waterFinal = mix(mudCol * waterCol, waterCol, waterOpacity);
+  var land = biomeColour(p, 0, distance) * wGrass
+           + biomeColour(p, 1, distance) * wDry
+           + biomeColour(p, 2, distance) * wRocky
+           + biomeColour(p, 3, distance) * wForest;
+  // Terrain colour bands up to 1 km; beyond 4 km a single colour which
+  // is the blend of all biome colours; interpolate between.
+  let landWeight = wGrass + wDry + wRocky + wForest;
+  let terrainAverage = vec3f(70.125, 63.25, 21.5) / 255.0;
+  let farBlend = clamp((distance - 1000.0) / 3000.0, 0.0, 1.0);
+  land = mix(land, terrainAverage * landWeight, farBlend);
+  var colour = land + waterFinal * wWater;
   // roads: asphalt strips, box-filtered, fading out into the water
   let d = roadDistances(p);
   let wUf = min(wU, 200.0);

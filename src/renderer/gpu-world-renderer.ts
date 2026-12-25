@@ -54,6 +54,8 @@ export interface WorldTextures {
   biomes: Uint8Array;      // 512², Biome values
   /** 512² RGBA8 smooth render weights: water, dry, rocky, forest. */
   smooth: Uint8Array;
+  /** 512² R8 normalized water depth (0 shallow, 1 deep). */
+  depths: Uint8Array;
 }
 
 /** Periodic value noise for the variation texture — land.ts's vnoise
@@ -234,6 +236,8 @@ fn toneFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   // tone.x is HDR exposure: let the light overflow instead of fitting it in.
   let exposure = max(tone.x, 0.0);
   var hdr = textureSample(hdrTex, hdrSamp, uv).rgb;
+  let luma = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
+  hdr = mix(vec3f(luma), hdr, frame.glare.z);
   hdr += polarFlare(dir);
   hdr *= exposure;
   return vec4f(hdr, 1.0);
@@ -300,6 +304,12 @@ export class GpuWorldRenderer implements WorldRenderer {
       usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
     });
     this.upload(smoothTexture, world.smooth, 512 * 4, 512, 512);
+    const depthTexture = dev.createTexture({
+      size: { width: 512, height: 512 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(depthTexture, world.depths, 512, 512, 512);
     const noiseTexture = dev.createTexture({
       size: { width: 256, height: 256 },
       format: "rgba8unorm",
@@ -318,9 +328,11 @@ export class GpuWorldRenderer implements WorldRenderer {
           texture: { sampleType: "uint" } },
         { binding: 3, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "float" } },
-        { binding: 4, visibility: STAGE.FRAGMENT,
+        { binding: 4, visibility: allStages,
           sampler: { type: "filtering" } },
-        { binding: 5, visibility: STAGE.FRAGMENT,
+        { binding: 5, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 6, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "float" } },
       ],
     });
@@ -337,6 +349,7 @@ export class GpuWorldRenderer implements WorldRenderer {
             magFilter: "linear", minFilter: "linear",
           }) },
         { binding: 5, resource: smoothTexture.createView() },
+        { binding: 6, resource: depthTexture.createView() },
       ],
     });
 
@@ -489,10 +502,12 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setParams(K, Math.ceil(this.fbW / TILE_PX),
                           Math.ceil(this.fbH / TILE_PX), TILE_PX);
     this.record.setSunDir(this.mood.sunDir);
+    this.terrain.setShadow(eyeLevel, this.mood.sunDir,
+                           this.features.sunShadows);
     this.record.setFeatures([
       this.features.haze ? 1 : 0, this.features.relief ? 1 : 0,
       this.features.sunShadows ? 1 : 0,
-      0,
+      this.terrain.shadowBlendFactor,
     ]);
     this.record.setZenith(this.mood.zenith, this.mood.discSize);
     this.record.setFog(this.mood.fog, this.mood.brightness);
@@ -501,14 +516,13 @@ export class GpuWorldRenderer implements WorldRenderer {
                           this.exposure,
                           eyeHeight < CRASH_FLOOR_EYE_M ? 1 : 0);
     this.record.setGrade(this.mood.grade, GROUND_GRADE);
-    this.record.setGlare(this.glare, GLARE_BOOST);
+    const now = (globalThis.performance?.now?.() ?? Date.now()) / 1000.0;
+    this.record.setGlare(this.glare, GLARE_BOOST, this.mood.saturation, now);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
       new Float32Array([this.brightness, this.flareMode,
                         this.flareAlign, 0]));
-    this.terrain.setShadow(eyeLevel, this.mood.sunDir,
-                           this.features.sunShadows);
     this.tiles.clear();
 
     // phase one: the kernel queue — generation + the index map, one

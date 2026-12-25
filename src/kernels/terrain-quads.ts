@@ -41,7 +41,7 @@ export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 10240 m
 const SHADOW_PERIOD = 8192.0;
 const SHADOW_CELL = 12.0;
 const SHADOW_LEVELS = 6;
-const SHADOW_REACH = 1000.0;
+const SHADOW_REACH = 2000.0;
 const SHADOW_STEP = 16.0;
 const SHADOW_BIAS = 0.25;
 
@@ -99,9 +99,9 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
 const SHADOW_WGSL = /* wgsl */ `
 @group(1) @binding(0) var shadowOut : texture_storage_2d<r32float, write>;
 
-// One thread per shadow-field grid vertex. Cast a short ray from the
-// terrain height at that vertex toward the sun; store 1 if it reaches
-// the sun, 0 if a hill blocks it.
+// One thread per shadow-field grid vertex. The main sun ray contributes
+// 50%; four random rays inside a 30-degree cone around the sun contribute
+// 12.5% each; store the total visibility in 0..1.
 @compute @workgroup_size(8, 8)
 fn shadowField(@builtin(global_invocation_id) gid : vec3u) {
   let dims = textureDimensions(shadowOut);
@@ -117,19 +117,43 @@ fn shadowField(@builtin(global_invocation_id) gid : vec3u) {
     textureStore(shadowOut, vec2i(gid.xy), vec4f(0.0, 0.0, 0.0, 1.0));
     return;
   }
-  var visibility = 1.0;
-  var t = ${(SHADOW_STEP * 0.5).toFixed(1)};
-  while (t < ${SHADOW_REACH.toFixed(1)}) {
-    let q = vec3f(p.x + dir.x * t, p.y + dir.y * t,
-                  h + ${SHADOW_BIAS.toFixed(2)} + dir.z * t);
-    if (q.z > 305.0) {
-      break;                          // above the tallest terrain
+  let up = vec3f(0.0, 0.0, 1.0);
+  let bx = normalize(cross(dir, up));
+  let by = cross(dir, bx);
+  let coneCos = cos(30.0 * DEG);
+  let ix = i32(gid.x);
+  let iy = i32(gid.y);
+  var visibility = 0.0;
+  for (var j = 0; j < 5; j++) {
+    var rdir = dir;
+    var weight = 0.5;
+    if (j > 0) {
+      let u = (f32(j - 1) + hash01v(ix, iy, 101 + j * 2)) / 4.0;
+      let phi = hash01v(ix, iy, 102 + j * 2) * TAU;
+      let cosTheta = 1.0 - u * (1.0 - coneCos);
+      let sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+      rdir = normalize(dir * cosTheta
+        + (bx * cos(phi) + by * sin(phi)) * sinTheta);
+      weight = 0.125;
     }
-    if (q.z < heightAt(q.xy)) {
-      visibility = 0.0;
-      break;
+    if (rdir.z <= 0.0) {
+      continue;
     }
-    t += ${SHADOW_STEP.toFixed(1)};
+    var rayVis = 1.0;
+    var t = ${(SHADOW_STEP * 0.5).toFixed(1)};
+    while (t < ${SHADOW_REACH.toFixed(1)}) {
+      let q = vec3f(p.x + rdir.x * t, p.y + rdir.y * t,
+                    h + ${SHADOW_BIAS.toFixed(2)} + rdir.z * t);
+      if (q.z > 305.0) {
+        break;                          // above the tallest terrain
+      }
+      if (q.z < heightAt(q.xy)) {
+        rayVis = 0.0;
+        break;
+      }
+      t += ${SHADOW_STEP.toFixed(1)};
+    }
+    visibility += weight * rayVis;
   }
   textureStore(shadowOut, vec2i(gid.xy), vec4f(visibility, 0.0, 0.0, 1.0));
 }
@@ -142,23 +166,56 @@ struct TerrainVOut {
 };
 @group(1) @binding(0) var<storage, read> flags : array<u32>;
 @group(2) @binding(0) var shadowTex : texture_2d<f32>;
+@group(2) @binding(1) var shadowTexB : texture_2d<f32>;
 
 fn shadowVisibility(p : vec2f) -> f32 {
-  let dims = vec2i(textureDimensions(shadowTex));
-  let n = dims.x;
-  let cell = PERIOD / f32(n);
-  let u = p / cell;
-  let i = vec2i(floor(u));
-  let f = u - vec2f(i);
-  let x0 = ((i.x % n) + n) % n;
-  let y0 = ((i.y % n) + n) % n;
-  let x1 = (x0 + 1) % n;
-  let y1 = (y0 + 1) % n;
-  let s00 = textureLoad(shadowTex, vec2i(x0, y0), 0).r;
-  let s10 = textureLoad(shadowTex, vec2i(x1, y0), 0).r;
-  let s01 = textureLoad(shadowTex, vec2i(x0, y1), 0).r;
-  let s11 = textureLoad(shadowTex, vec2i(x1, y1), 0).r;
-  return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+  let dimsA = vec2i(textureDimensions(shadowTex));
+  let nA = dimsA.x;
+  let uA = p / (PERIOD / f32(nA));
+  let iA = vec2i(floor(uA));
+  let fA = uA - vec2f(iA);
+  let ax0 = ((iA.x % nA) + nA) % nA;
+  let ay0 = ((iA.y % nA) + nA) % nA;
+  let ax1 = (ax0 + 1) % nA;
+  let ay1 = (ay0 + 1) % nA;
+  let a00 = textureLoad(shadowTex, vec2i(ax0, ay0), 0).r;
+  let a10 = textureLoad(shadowTex, vec2i(ax1, ay0), 0).r;
+  let a01 = textureLoad(shadowTex, vec2i(ax0, ay1), 0).r;
+  let a11 = textureLoad(shadowTex, vec2i(ax1, ay1), 0).r;
+  let a = mix(mix(a00, a10, fA.x), mix(a01, a11, fA.x), fA.y);
+  let dimsB = vec2i(textureDimensions(shadowTexB));
+  let nB = dimsB.x;
+  let uB = p / (PERIOD / f32(nB));
+  let iB = vec2i(floor(uB));
+  let fB = uB - vec2f(iB);
+  let bx0 = ((iB.x % nB) + nB) % nB;
+  let by0 = ((iB.y % nB) + nB) % nB;
+  let bx1 = (bx0 + 1) % nB;
+  let by1 = (by0 + 1) % nB;
+  let b00 = textureLoad(shadowTexB, vec2i(bx0, by0), 0).r;
+  let b10 = textureLoad(shadowTexB, vec2i(bx1, by0), 0).r;
+  let b01 = textureLoad(shadowTexB, vec2i(bx0, by1), 0).r;
+  let b11 = textureLoad(shadowTexB, vec2i(bx1, by1), 0).r;
+  let b = mix(mix(b00, b10, fB.x), mix(b01, b11, fB.x), fB.y);
+  return mix(a, b, frame.features.w);
+}
+
+// The far field's coarse mesh height at p (matches the far quads'
+// 160 m triangulation exactly: diagonal (0,0)-(1,1)).
+fn farMeshHeightAt(p : vec2f) -> f32 {
+  let cell = ${FAR_CELL.toFixed(1)};
+  let x0 = floor(p.x / cell) * cell;
+  let y0 = floor(p.y / cell) * cell;
+  let fx = (p.x - x0) / cell;
+  let fy = (p.y - y0) / cell;
+  let h00 = heightAt(vec2f(x0, y0));
+  let h10 = heightAt(vec2f(x0 + cell, y0));
+  let h01 = heightAt(vec2f(x0, y0 + cell));
+  let h11 = heightAt(vec2f(x0 + cell, y0 + cell));
+  if (fx >= fy) {
+    return (1.0 - fx) * h00 + (fx - fy) * h10 + fy * h11;
+  }
+  return (1.0 - fy) * h00 + (fy - fx) * h01 + fx * h11;
 }
 
 // The quad: corners from the unit geometry, placement + size from the
@@ -177,7 +234,23 @@ fn terrainVs(@location(0) corner : vec3f,
   }
   let wx = inst.x + corner.x * inst.z;
   let wy = inst.y + corner.y * inst.z;
-  let h = heightAt(vec2f(wx, wy));
+  var h = heightAt(vec2f(wx, wy));
+  // Near-field edge weld: blend the near mesh's height toward the far
+  // mesh height over the last far-cell band, so the two LOD levels meet
+  // without vertical gaps.
+  if (inst.z < 100.0) {
+    let nearHalf = ${NEAR_HALF.toFixed(1)};
+    let nearCell = ${NEAR_CELL.toFixed(1)};
+    let nx = floor(frame.camPos.x / nearCell) * nearCell;
+    let ny = floor(frame.camPos.y / nearCell) * nearCell;
+    let edge = min(min(nx + nearHalf - wx, wx - (nx - nearHalf)),
+                   min(ny + nearHalf - wy, wy - (ny - nearHalf)));
+    let t = clamp(1.0 - edge / ${FAR_CELL.toFixed(1)}, 0.0, 1.0);
+    if (t > 0.0) {
+      h = mix(h, farMeshHeightAt(vec2f(wx, wy)), t);
+    }
+    h += 0.02;                                // near wins the depth test
+  }
   out.world = vec3f(wx, wy, h);
   out.pos = frame.viewProj * vec4f(out.world, 1.0);
   return out;
@@ -191,13 +264,13 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // derivative) drives every box filter below — the exact CPU filter
   let wU = max(fwidth(p.x), 1e-4);
   let wV = max(fwidth(p.y), 1e-4);
-  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w);
+  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w,
+                               frame.glare.w);
+  let waterMix = smoothWeightsAt(p.xy).x;
   // VARIATION from the noise texture: the land mottles, the water
   // shimmers — blended by the smooth water weight
   let n = textureSample(noiseTex, noiseSamp, p.xy / 512.0);
-  let sw = textureSample(smoothTex, noiseSamp, p.xy / PERIOD);
-  let waterMix = clamp(sw.x, 0.0, 1.0);
-  col *= mix(0.90 + 0.20 * n.x, 0.94 + 0.12 * n.y, waterMix);
+  col *= mix(0.90 + 0.20 * n.x, 1.0, waterMix);
   // relief (optional): the surface normal against the sun, normalised
   // so the flat plain keeps its palette exactly
   if (frame.features.y > 0.5) {
@@ -209,6 +282,36 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   if (frame.features.z > 0.5) {
     let sh = shadowVisibility(p.xy);
     col *= mix(0.38, 1.0, sh);
+  }
+  // WATER: procedural wavy normal shading + sun specular + sky sheen
+  let waterDetail = waterMix * clamp((1400.0 - t) / 140.0, 0.0, 1.0);
+  if (waterMix > 0.001) {
+    let sun = normalize(frame.sunDir.xyz);
+    let waterDepthM = waterDepthAt(p.xy) * 10.0;
+    let wn = waterNormal(p.xy, frame.glare.w, waterDepthM, t,
+      max(wU, wV));
+    let waterShade = (11.0 / 16.0)
+      + (5.0 / 16.0) * max(dot(wn, sun), 0.0);
+    col *= mix(1.0, waterShade, waterDetail);
+    let viewDir = normalize(frame.camPos.xyz - p);
+    let refl = reflect(-sun, wn);
+    let rdotv = max(dot(refl, viewDir), 0.0);
+    let spec = pow(rdotv, 61.0) * 3.0 + pow(rdotv, 7.0) * (1.0 / 2.0);
+    let sunGate = clamp(sun.z * 3.0 + 1.0 / 3.0, 0.0, 1.0)
+      * clamp(frame.fog.w, 0.0, 1.0);
+    let sunTint = frame.sunTint.xyz / 255.0;
+    let specColour = mix(vec3f(1.0), sunTint, 1.0 / 3.0);
+    col += specColour * spec * sunGate * waterDetail;
+    let fresnel = pow(1.0 - max(dot(wn, viewDir), 0.0), 4.0);
+    let skyRefl = mix(frame.fog.xyz, frame.zenith.xyz, 1.0 / 3.0) / 255.0;
+    col += skyRefl * fresnel * (1.0 / 5.0) * sunGate * waterDetail;
+    // Procedural shore lace: foam only where the heightmap is shallow.
+    let shoreGate = clamp(1.0 - waterDepthM / 3.0, 0.0, 1.0);
+    let lace = waterValue(waterPrimeRot(p.xy, 17.0) * 17.0
+      + vec2f(frame.glare.w / 7.0, -frame.glare.w / 11.0), 757u);
+    let foam = shoreGate
+      * clamp((lace - 3.0 / 5.0) * 5.0, 0.0, 1.0) * waterDetail;
+    col += vec3f(233.0, 241.0, 251.0) / 255.0 * foam * (1.0 / 3.0);
   }
   // the mood's ambient: the whole composed ground (checker, roads,
   // runway, relief) dims with the hour — before the haze, which
@@ -222,7 +325,12 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   if (frame.features.x > 0.5) {
     let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
-    col = mix(col, frame.fog.xyz / 255.0, mixF);
+    // Over water the haze is water fog (deep blue), never terrain fog.
+    let waterFog = mix(vec3f(23.0, 53.0, 89.0) / 255.0,
+                       vec3f(13.0, 31.0, 59.0) / 255.0,
+                       waterDepthAt(p.xy));
+    let hazeTarget = mix(frame.fog.xyz / 255.0, waterFog, waterMix);
+    col = mix(col, hazeTarget, mixF);
   }
   // HDR glare: lift darkness and desaturate when looking into the sun
   col = hdrGlare(col);
@@ -236,8 +344,8 @@ interface ShadowField {
   readonly level: number;
   readonly size: number;
   readonly texture: WgpuTexture;
+  readonly view: WgpuTextureView;
   readonly computeGroup: WgpuBindGroup;
-  readonly sampleGroup: WgpuBindGroup;
   sunKey: string;
   dirty: boolean;
 }
@@ -256,8 +364,11 @@ export class TerrainClump extends RenderClump {
   private readonly shadowSampleLayout: WgpuBindGroupLayout;
   private readonly shadowPipeline: WgpuComputePipeline;
   private readonly shadowFields = new Map<number, ShadowField>();
+  private readonly shadowPairGroups = new Map<string, WgpuBindGroup>();
   private readonly shadowFallback: WgpuBindGroup;
-  private shadowLevel = 0;
+  private shadowLow = 0;
+  private shadowHigh = 0;
+  private shadowBlend = 0;
   private shadowEnabled = false;
 
   constructor(private readonly gpu: GpuDevice,
@@ -300,6 +411,8 @@ export class TerrainClump extends RenderClump {
       entries: [
         { binding: 0, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "unfilterable-float" } },
+        { binding: 1, visibility: STAGE.FRAGMENT,
+          texture: { sampleType: "unfilterable-float" } },
       ],
     });
     this.shadowPipeline = dev.createComputePipeline({
@@ -318,10 +431,17 @@ export class TerrainClump extends RenderClump {
       format: "r32float",
       usage: TEXU.TEXTURE_BINDING,
     });
+    const fallbackTextureB = dev.createTexture({
+      size: { width: 1, height: 1 },
+      format: "r32float",
+      usage: TEXU.TEXTURE_BINDING,
+    });
     this.shadowFallback = dev.createBindGroup({
       layout: this.shadowSampleLayout,
-      entries: [{ binding: 0,
-        resource: fallbackTexture.createView() }],
+      entries: [
+        { binding: 0, resource: fallbackTexture.createView() },
+        { binding: 1, resource: fallbackTextureB.createView() },
+      ],
     });
 
     // --- the draw pipeline (raster) ----------------------------------
@@ -416,25 +536,34 @@ export class TerrainClump extends RenderClump {
     };
   }
 
-  /** Select the active shadow level and invalidate its cached field if
-   *  the sun mood changed. The field is generated on demand by a compute
+  /** Select the active shadow level pair and invalidate cached fields if
+   *  the sun mood changed. Fields are generated on demand by a compute
    *  pass — never per-frame once cached. */
   setShadow(eyeLevel: number, sunDir: readonly [number, number, number],
             enabled: boolean): void {
     this.shadowEnabled = enabled;
-    this.shadowLevel = Math.max(0,
-      Math.min(SHADOW_LEVELS - 1, Math.round(eyeLevel)));
+    const level = Math.max(0, Math.min(SHADOW_LEVELS - 1, eyeLevel));
+    this.shadowLow = Math.floor(level);
+    this.shadowHigh = Math.min(SHADOW_LEVELS - 1, this.shadowLow + 1);
+    this.shadowBlend = level - this.shadowLow;
     if (!enabled) return;
     const sunKey = `${sunDir[0].toFixed(4)},${sunDir[1].toFixed(4)},${sunDir[2].toFixed(4)}`;
-    let field = this.shadowFields.get(this.shadowLevel);
-    if (field === undefined) {
-      field = this.createShadowField(this.shadowLevel);
-      this.shadowFields.set(this.shadowLevel, field);
+    for (const lvl of new Set([this.shadowLow, this.shadowHigh])) {
+      let field = this.shadowFields.get(lvl);
+      if (field === undefined) {
+        field = this.createShadowField(lvl);
+        this.shadowFields.set(lvl, field);
+      }
+      if (field.sunKey !== sunKey) {
+        field.sunKey = sunKey;
+        field.dirty = true;
+      }
     }
-    if (field.sunKey !== sunKey) {
-      field.sunKey = sunKey;
-      field.dirty = true;
-    }
+  }
+
+  /** Blend factor from the lower to the higher cached shadow level. */
+  get shadowBlendFactor(): number {
+    return this.shadowBlend;
   }
 
   private createShadowField(level: number): ShadowField {
@@ -445,26 +574,25 @@ export class TerrainClump extends RenderClump {
       format: "r32float",
       usage: TEXU.STORAGE_BINDING | TEXU.TEXTURE_BINDING,
     });
+    const view = texture.createView();
     const computeGroup = this.gpu.device.createBindGroup({
       layout: this.shadowWriteLayout,
-      entries: [{ binding: 0, resource: texture.createView() }],
+      entries: [{ binding: 0, resource: view }],
     });
-    const sampleGroup = this.gpu.device.createBindGroup({
-      layout: this.shadowSampleLayout,
-      entries: [{ binding: 0, resource: texture.createView() }],
-    });
-    return { level, size, texture, computeGroup, sampleGroup,
+    return { level, size, texture, view, computeGroup,
       sunKey: "", dirty: true };
   }
 
   override enqueueKernels(queue: KernelQueue): void {
     if (this.shadowEnabled) {
-      const field = this.shadowFields.get(this.shadowLevel);
-      if (field !== undefined && field.dirty) {
-        const wg = Math.ceil(field.size / 8);
-        queue.enqueue(this.shadowPipeline, [this.group0, field.computeGroup],
-          [wg, wg, 1]);
-        field.dirty = false;
+      for (const lvl of new Set([this.shadowLow, this.shadowHigh])) {
+        const field = this.shadowFields.get(lvl);
+        if (field !== undefined && field.dirty) {
+          const wg = Math.ceil(field.size / 8);
+          queue.enqueue(this.shadowPipeline, [this.group0, field.computeGroup],
+            [wg, wg, 1]);
+          field.dirty = false;
+        }
       }
     }
     const genWg = Math.ceil(NEAR_N / 8);
@@ -487,13 +615,32 @@ export class TerrainClump extends RenderClump {
                   [inF, 1, 1], 1);
   }
 
+  private shadowPairGroup(): WgpuBindGroup | null {
+    const lo = this.shadowFields.get(this.shadowLow);
+    const hi = this.shadowFields.get(this.shadowHigh);
+    if (lo === undefined || hi === undefined) {
+      return null;
+    }
+    const key = `${this.shadowLow}:${this.shadowHigh}`;
+    let group = this.shadowPairGroups.get(key);
+    if (group === undefined) {
+      group = this.gpu.device.createBindGroup({
+        layout: this.shadowSampleLayout,
+        entries: [
+          { binding: 0, resource: lo.view },
+          { binding: 1, resource: hi.view },
+        ],
+      });
+      this.shadowPairGroups.set(key, group);
+    }
+    return group;
+  }
+
   override drawPass(pass: WgpuRenderPassEncoder): void {
     pass.setPipeline(this.renderPipeline);
     pass.setBindGroup(0, this.group0);
-    const shadow = this.shadowFields.get(this.shadowLevel);
-    pass.setBindGroup(2,
-      this.shadowEnabled && shadow !== undefined
-        ? shadow.sampleGroup : this.shadowFallback);
+    const pair = this.shadowEnabled ? this.shadowPairGroup() : null;
+    pass.setBindGroup(2, pair ?? this.shadowFallback);
     const vertexBuf = this.quad.vertexBufferOf(this.gpu);
     pass.setVertexBuffer(0, vertexBuf.raw);
     // the far field first — the near field wins the depth test where
