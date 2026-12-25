@@ -65,7 +65,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
   },
   /** The sun low in the east, the clouds blushed pink. */
   sunrise: {
-    sunDir: unit(0.0, 0.75, 0.12),
+    sunDir: unit(0.0, -0.75, 0.12),
     zenith: [58, 44, 96],
     fog: [222, 156, 158],
     disc: [255, 214, 170],
@@ -78,7 +78,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
   },
   /** The BIG orange sun setting into the west horizon. */
   sunset: {
-    sunDir: unit(0.0, -0.75, 0.06),
+    sunDir: unit(0.0, 0.75, 0.06),
     zenith: [46, 38, 86],
     fog: [232, 150, 104],
     disc: [255, 140, 64],
@@ -91,7 +91,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
   },
   /** The sun just gone down in the north-west — violet twilight. */
   dusk: {
-    sunDir: unit(0.58, -0.80, -0.10),
+    sunDir: unit(0.58, 0.80, -0.10),
     zenith: [24, 28, 64],
     fog: [128, 116, 150],
     disc: [200, 180, 210],
@@ -104,7 +104,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
   },
   /** The sun not yet up in the north-east — cool grey first light. */
   dawn: {
-    sunDir: unit(0.58, 0.80, -0.08),
+    sunDir: unit(0.58, -0.80, -0.08),
     zenith: [26, 32, 70],
     fog: [150, 132, 152],
     disc: [235, 205, 215],
