@@ -75,7 +75,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [222, 156, 158],
     disc: [255, 214, 170],
     discSize: 0.075,
-    brightness: 1.0 * dbGain(-6),  // sunrise -6 dB
+    brightness: 1.0 * dbGain(-8),  // sunrise -8 dB
     ambient: 0.88,
     cloud: [255, 196, 208],
     grade: [255, 208, 224],
@@ -88,7 +88,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [232, 150, 104],
     disc: [255, 140, 64],
     discSize: 0.09,
-    brightness: 1.0 * dbGain(-6),  // sunset -6 dB
+    brightness: 1.0 * dbGain(-8),  // sunset -8 dB
     ambient: 0.85,
     cloud: [255, 186, 150],
     grade: [255, 180, 120],
