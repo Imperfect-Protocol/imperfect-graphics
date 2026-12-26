@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — the checker toggle and the iris exposure). */
 export class FrameRecord {
-  static readonly BYTES = 336;
+  static readonly BYTES = 352;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -223,6 +223,15 @@ export class FrameRecord {
     this.words[o + 9] = up[1];
     this.words[o + 10] = up[2];
     this.words[o + 11] = 0;
+  }
+
+  /** EMA-smoothed flare anchor direction (world xyz). */
+  setFlareCenter(direction: readonly [number, number, number]): void {
+    const o = 84;
+    this.words[o] = direction[0];
+    this.words[o + 1] = direction[1];
+    this.words[o + 2] = direction[2];
+    this.words[o + 3] = 0;
   }
 
   get data(): Float32Array {

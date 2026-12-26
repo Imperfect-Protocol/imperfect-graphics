@@ -31,6 +31,7 @@ struct Frame {
   eyeFwd   : vec4f,     // shared eye forward axis (xyz)
   eyeRight : vec4f,     // shared eye right axis (xyz)
   eyeUp    : vec4f,     // shared eye up axis (xyz)
+  flareCenter : vec4f,  // EMA-smoothed flare anchor direction (world xyz)
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 

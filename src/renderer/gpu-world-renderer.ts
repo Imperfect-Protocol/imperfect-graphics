@@ -101,6 +101,7 @@ struct Frame {
   eyeFwd   : vec4f,
   eyeRight : vec4f,
   eyeUp    : vec4f,
+  flareCenter : vec4f,
 };
 
 @group(0) @binding(0) var hdrTex : texture_2d<f32>;
@@ -143,15 +144,16 @@ fn eyePolarFlare(worldDir : vec3f) -> vec3f {
   if (mode < 0.5 || frame.fog.w <= 0.001) {
     return vec3f(0.0);
   }
-  let sunWorld = normalize(frame.sunDir.xyz);
-  let align = max(dot(normalize(frame.eyeFwd.xyz), sunWorld), 0.0);
+  let actualSun = normalize(frame.sunDir.xyz);
+  let align = max(dot(normalize(frame.eyeFwd.xyz), actualSun), 0.0);
   if (align <= 0.05) {
     return vec3f(0.0);
   }
+  let centerWorld = normalize(frame.flareCenter.xyz);
   let eyeDir = normalize(vec3f(dot(worldDir, frame.eyeFwd.xyz),
     dot(worldDir, frame.eyeRight.xyz), dot(worldDir, frame.eyeUp.xyz)));
-  let sun = normalize(vec3f(dot(sunWorld, frame.eyeFwd.xyz),
-    dot(sunWorld, frame.eyeRight.xyz), dot(sunWorld, frame.eyeUp.xyz)));
+  let sun = normalize(vec3f(dot(centerWorld, frame.eyeFwd.xyz),
+    dot(centerWorld, frame.eyeRight.xyz), dot(centerWorld, frame.eyeUp.xyz)));
   let sizeScale = max(frame.pane.w, 0.0);
   if (sizeScale <= 0.0) {
     return vec3f(0.0);
@@ -286,6 +288,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private flareAlign = -1.0;
   private eyeFlareMode = 0;
   private flareScale = 1.0;
+  private flareCenter: readonly [number, number, number] | null = null;
 
   private constructor(private readonly gpu: GpuDevice,
                        private readonly canvas: WgpuCanvasElement,
@@ -496,6 +499,10 @@ export class GpuWorldRenderer implements WorldRenderer {
       Number.isFinite(scale) ? scale : 0.0));
   }
 
+  setFlareCenter(direction: readonly [number, number, number]): void {
+    this.flareCenter = direction;
+  }
+
   get featuresOf(): RenderFeatures {
     return { ...this.features };
   }
@@ -548,6 +555,7 @@ export class GpuWorldRenderer implements WorldRenderer {
       cam.eyeForward ?? [cam.fx, cam.fy, cam.fz],
       cam.eyeRight ?? [cam.rx, cam.ry, cam.rz],
       cam.eyeUp ?? [cam.ux, cam.uy, cam.uz]);
+    this.record.setFlareCenter(this.flareCenter ?? this.mood.sunDir);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
