@@ -127,7 +127,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [18, 26, 46],
     disc: [200, 210, 255],
     discSize: 0.035,
-    brightness: 0.0,             // night +0 dB (no sun disc)
+    brightness: 1.0 * dbGain(3),   // night +3 dB
     ambient: 0.42,
     cloud: [120, 132, 168],
     grade: [148, 152, 224],
