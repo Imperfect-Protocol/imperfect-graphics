@@ -80,18 +80,21 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   let oy = floor(frame.camPos.y / consts.cell) * consts.cell;
   let wx = ox + (f32(ix) - consts.half) * consts.cell;
   let wy = oy + (f32(iy) - consts.half) * consts.cell;
+  let index = u32(iy) * u32(consts.cols) + u32(ix);
   // skip only quads FULLY inside the near field's world coverage:
   // straddling quads stay (no holes); the near field is the finer
-  // surface and wins the depth test where they overlap
+  // surface and wins the depth test where they overlap. Clear skipped
+  // slots so the index pass never re-renders a stale quad from an old
+  // camera grid.
   if (consts.nearHalf > 0.0) {
     let nx = floor(frame.camPos.x / consts.nearCell) * consts.nearCell;
     let ny = floor(frame.camPos.y / consts.nearCell) * consts.nearCell;
     if (wx >= nx - consts.nearHalf && wx + consts.cell <= nx + consts.nearHalf
         && wy >= ny - consts.nearHalf && wy + consts.cell <= ny + consts.nearHalf) {
+      quads[index] = Quad(0.0, 0.0, 0.0, 0.0);
       return;
     }
   }
-  let index = u32(iy) * u32(consts.cols) + u32(ix);
   quads[index] = Quad(wx, wy, consts.cell, 0.0);
 }
 `;
@@ -163,6 +166,7 @@ const DRAW_WGSL = /* wgsl */ `
 struct TerrainVOut {
   @builtin(position) pos : vec4f,
   @location(0) world : vec3f,
+  @location(1) depth : f32,
 };
 @group(1) @binding(0) var<storage, read> flags : array<u32>;
 @group(2) @binding(0) var shadowTex : texture_2d<f32>;
@@ -230,6 +234,7 @@ fn terrainVs(@location(0) corner : vec3f,
   if (flags[ii] == 0u) {
     out.pos = vec4f(0.0, 0.0, 0.5, 1.0);      // zero-area: clipped
     out.world = vec3f(0.0);
+    out.depth = 0.0;
     return out;
   }
   let wx = inst.x + corner.x * inst.z;
@@ -252,7 +257,9 @@ fn terrainVs(@location(0) corner : vec3f,
     h += 0.02;                                // near wins the depth test
   }
   out.world = vec3f(wx, wy, h);
-  out.pos = paneProject(out.world);
+  let clip = paneProject(out.world);
+  out.pos = clip;
+  out.depth = clip.w;
   return out;
 }
 
@@ -260,18 +267,16 @@ fn terrainVs(@location(0) corner : vec3f,
 fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // Curved side panes map screen x to azimuth (not a projective plane),
   // so a linearly interpolated v.world drifts across a triangle and warps
-  // the runway/ground paint. Reconstruct the exact ground point from the
-  // pane ray and the local terrain height — cheap per-fragment correction
-  // (one heightAt refinement), flat panes keep the exact projective path.
+  // the runway/ground paint. Reconstruct the exact surface point from
+  // the pane ray and the fragment's interpolated forward depth (passing
+  // clip.w as a varying yields the true perspective depth). Flat panes
+  // keep the exact projective interpolation path.
   var p = v.world;
   if (abs(frame.pane.x) > 0.5) {
     let ray = paneRay(v.pos.xy);
-    if (ray.z < -1e-4) {
-      let t0 = (p.z - frame.camPos.z) / ray.z;
-      let q = frame.camPos.xyz + ray * t0;
-      let h = heightAt(q.xy);
-      let t1 = (h - frame.camPos.z) / ray.z;
-      p = frame.camPos.xyz + ray * t1;
+    let along = dot(ray, frame.fwd.xyz);
+    if (abs(along) > 1e-5) {
+      p = frame.camPos.xyz + ray * (v.depth / along);
     }
   }
   let t = distance(p, frame.camPos.xyz);

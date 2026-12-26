@@ -96,6 +96,9 @@ fn indexOne(gi : u32, centre : vec3f, radius : f32) {
 const indexQuad = /* wgsl */ `
 fn indexQuad(gi : u32, q : Quad) {
   atomicStore(&flags[gi], 0u);
+  if (q.size <= 0.0) {
+    return;                            // cleared/skipped slot
+  }
   var corners = array<vec3f, 4>(
     vec3f(q.x, q.y, heightAt(vec2f(q.x, q.y))),
     vec3f(q.x + q.size, q.y, heightAt(vec2f(q.x + q.size, q.y))),
