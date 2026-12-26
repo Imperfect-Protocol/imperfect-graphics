@@ -160,7 +160,7 @@ fn treeVs(@location(0) p : vec3f,
   out.world = a.xyz + vec3f(p.x * sr, p.y * sr, p.z * sh);
   out.normal = n;
   out.shade = b.y;
-  out.pos = frame.viewProj * vec4f(out.world, 1.0);
+  out.pos = paneProject(out.world);
   return out;
 }
 
@@ -234,7 +234,7 @@ fn boulderVs(@location(0) p : vec3f,
   let ny = n.x * s + n.y * c;
   out.normal = normalize(vec3f(nx, ny, n.z));
   out.shade = b.y;
-  out.pos = frame.viewProj * vec4f(out.world, 1.0);
+  out.pos = paneProject(out.world);
   return out;
 }
 

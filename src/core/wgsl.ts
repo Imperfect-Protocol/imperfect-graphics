@@ -26,9 +26,67 @@ struct Frame {
   sunTint  : vec4f,     // the sun's tint rgb, w = the ambient light scale
   extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
-  glare    : vec4f,     // x = HDR glare amount, z = saturation, w = time s
+  glare    : vec4f,     // x = HDR glare amount, y = boost, z = saturation, w = time s
+  pane     : vec4f,     // x = curved side (-1 left, 0 flat, +1 right), y = edge tan, z = span rad, w = elevation denominator
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
+
+// The windshield pane projection: front is the exact flat pinhole; side
+// panes use the eye-centred curved (spherical azimuth/elevation) mapping
+// whose inner seam matches the front edge ray for every pixel row.
+fn paneRay(px : vec2f) -> vec3f {
+  let W = frame.up.w;
+  let H = frame.fwd.w;
+  let f = frame.right.w;
+  if (abs(frame.pane.x) < 0.5) {
+    let a = (px.x - W * 0.5) / f;
+    let b = (H * 0.5 - px.y) / f;
+    return normalize(frame.fwd.xyz + a * frame.right.xyz
+                                      + b * frame.up.xyz);
+  }
+  let side = sign(frame.pane.x);
+  let edgeTan = frame.pane.y;
+  let span = frame.pane.z;
+  let elevDen = frame.pane.w;
+  let t = px.x / W;
+  let edgeAz = atan(edgeTan);
+  let az = select(-(edgeAz + (1.0 - t) * span),
+                  edgeAz + t * span, side > 0.0);
+  let b = (H * 0.5 - px.y) / f;
+  let el = atan(b / elevDen);
+  let ce = cos(el);
+  let se = sin(el);
+  let ca = cos(az);
+  let sa = sin(az);
+  return normalize(frame.fwd.xyz * (ce * ca)
+    + frame.right.xyz * (ce * sa) + frame.up.xyz * se);
+}
+
+fn paneProject(world : vec3f) -> vec4f {
+  let flat = frame.viewProj * vec4f(world, 1.0);
+  if (abs(frame.pane.x) < 0.5) {
+    return flat;
+  }
+  let rel = world - frame.camPos.xyz;
+  let xf = dot(rel, frame.fwd.xyz);
+  let yr = dot(rel, frame.right.xyz);
+  let zu = dot(rel, frame.up.xyz);
+  let side = sign(frame.pane.x);
+  let edgeTan = frame.pane.y;
+  let span = frame.pane.z;
+  let elevDen = frame.pane.w;
+  let edgeAz = atan(edgeTan);
+  let az = atan2(yr, xf);
+  let t = select((az + edgeAz + span) / span,
+                 (az - edgeAz) / span, side > 0.0);
+  let x = t * frame.up.w;
+  let el = atan2(zu, sqrt(xf * xf + yr * yr));
+  let b = tan(el) * elevDen;
+  let y = frame.fwd.w * 0.5 - frame.right.w * b;
+  let ndcX = (x / frame.up.w) * 2.0 - 1.0;
+  let ndcY = 1.0 - (y / frame.fwd.w) * 2.0;
+  return vec4f(ndcX * flat.w, ndcY * flat.w, flat.z, flat.w);
+}
 // the world's textures (group 0, shared by every kernel and shader):
 // the height field (r32float, textureLoad only — unfilterable), the
 // biome map (r8uint), and the tileable variation noise + its sampler

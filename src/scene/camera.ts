@@ -20,6 +20,11 @@ export interface ViewCamera {
   f: number;                             // focal length, px
   cx: number; cy: number;                // viewport centre, px
   W: number; H: number;                  // viewport size, px
+  /** Optional curved side-pane projection metadata (absent = flat front). */
+  curvedSide?: -1 | 1;
+  curvedEdgeTan?: number;
+  curvedSpan?: number;
+  curvedElevationDen?: number;
 }
 
 export class Camera {

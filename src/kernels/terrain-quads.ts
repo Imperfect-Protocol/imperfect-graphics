@@ -252,7 +252,7 @@ fn terrainVs(@location(0) corner : vec3f,
     h += 0.02;                                // near wins the depth test
   }
   out.world = vec3f(wx, wy, h);
-  out.pos = frame.viewProj * vec4f(out.world, 1.0);
+  out.pos = paneProject(out.world);
   return out;
 }
 

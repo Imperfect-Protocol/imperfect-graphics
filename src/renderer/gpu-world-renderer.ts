@@ -97,6 +97,7 @@ struct Frame {
   extras   : vec4f,
   grade    : vec4f,
   glare    : vec4f,
+  pane     : vec4f,
 };
 
 @group(0) @binding(0) var hdrTex : texture_2d<f32>;
@@ -108,99 +109,113 @@ fn flareLift(tint : vec3f, lift : f32) -> vec3f {
   return mix(tint, vec3f(1.0), lift);
 }
 
-// THE LENS FLARE IN POLAR COORDINATES: every pane traces its own eye
-// ray into the same angular field around the sun direction (theta,
-// phi), so streaks, rings and ghosts meet seamlessly at the curved
-// seams instead of being redrawn per screen-space monitor.
-fn polarFlare(dir : vec3f) -> vec3f {
-  let mode = tone.y;
+// The pane ray law: flat front pinhole, curved eye-centred side panes.
+fn paneRay(px : vec2f) -> vec3f {
+  let W = frame.up.w;
+  let H = frame.fwd.w;
+  let f = frame.right.w;
+  if (abs(frame.pane.x) < 0.5) {
+    let a = (px.x - W * 0.5) / f;
+    let b = (H * 0.5 - px.y) / f;
+    return normalize(frame.fwd.xyz + a * frame.right.xyz
+                                      + b * frame.up.xyz);
+  }
+  let side = sign(frame.pane.x);
+  let edgeTan = frame.pane.y;
+  let span = frame.pane.z;
+  let elevDen = frame.pane.w;
+  let t = px.x / W;
+  let edgeAz = atan(edgeTan);
+  let az = select(-(edgeAz + (1.0 - t) * span),
+                  edgeAz + t * span, side > 0.0);
+  let b = (H * 0.5 - px.y) / f;
+  let el = atan(b / elevDen);
+  let ce = cos(el);
+  let se = sin(el);
+  let ca = cos(az);
+  let sa = sin(az);
+  return normalize(frame.fwd.xyz * (ce * ca)
+    + frame.right.xyz * (ce * sa) + frame.up.xyz * se);
+}
+
+// THE EYE-POLAR LENS FLARE: one continuous angular field around the sun
+// in the shared eye frame. Geometry uses fixed angular constants; the
+// brightness/exposure/attenuation scales only colour intensity.
+fn eyePolarFlare(worldDir : vec3f) -> vec3f {
+  let mode = tone.w;
   if (mode < 0.5 || frame.fog.w <= 0.001) {
     return vec3f(0.0);
   }
-  let sun = normalize(frame.sunDir.xyz);
-  let ownAlign = max(dot(normalize(frame.fwd.xyz), sun), 0.0);
-  let align = select(ownAlign, tone.z, tone.z >= 0.0);
+  let sunWorld = normalize(frame.sunDir.xyz);
+  let align = max(dot(normalize(frame.fwd.xyz), sunWorld), 0.0);
   if (align <= 0.05) {
     return vec3f(0.0);
   }
+  let eyeDir = normalize(vec3f(dot(worldDir, frame.fwd.xyz),
+    dot(worldDir, frame.right.xyz), dot(worldDir, frame.up.xyz)));
+  let sun = normalize(vec3f(dot(sunWorld, frame.fwd.xyz),
+    dot(sunWorld, frame.right.xyz), dot(sunWorld, frame.up.xyz)));
   let disc = frame.zenith.w;
   let s = clamp((disc - 0.035) / 0.055, 0.0, 1.0);
-  let strength = align * align * (0.75 + 0.6 * s);
-  let tint = frame.sunTint.xyz / 255.0;
-  let f = max(frame.right.w, 1.0);
-  let angularW = frame.up.w / f;
-  let angularH = frame.fwd.w / f;
-  let theta = acos(clamp(dot(dir, sun), -1.0, 1.0));
-
-  // local polar frame around the sun: world-up tangent keeps the same
-  // orientation in every pane
-  let upRef = vec3f(0.0, 0.0, 1.0);
-  var tangent = cross(upRef, sun);
-  if (length(tangent) < 1e-4) {
-    tangent = vec3f(1.0, 0.0, 0.0);
+  let strength = align * align * (0.75 + 0.6 * s)
+    * frame.extras.y * tone.x * frame.glare.y;
+  let theta = acos(clamp(dot(eyeDir, sun), -1.0, 1.0));
+  var ref = vec3f(0.0, 1.0, 0.0);
+  if (abs(sun.y) > 0.999) {
+    ref = vec3f(0.0, 0.0, 1.0);
   }
-  tangent = normalize(tangent);
+  let tangent = normalize(ref - sun * dot(ref, sun));
   let bitangent = normalize(cross(sun, tangent));
-  let rel = dir - sun * dot(dir, sun);
+  let rel = eyeDir - sun * dot(eyeDir, sun);
   let phi = atan2(dot(rel, bitangent), dot(rel, tangent));
   let u = theta * cos(phi);
   let v = theta * sin(phi);
-
+  let tint = frame.sunTint.xyz / 255.0;
   var col = vec3f(0.0);
   if (mode < 1.5) {
-    // PANAVISION: long horizontal anamorphic streak, soft halo,
-    // whisper of a vertical streak
-    let len = max(0.9 * angularW * strength, 1e-4);
-    let thick = max(1.5 / f, 0.006 * angularH);
-    let along = max(1.0 - abs(u) / len, 0.0);
-    let crossV = exp(-(v * v) / max(thick * thick, 1e-8));
+    let along = max(1.0 - abs(u) / 0.60, 0.0);
+    let crossV = exp(-(v * v) / max(0.0025 * 0.0025, 1e-10));
     col += flareLift(tint, 0.30) * pow(along, 1.6) * crossV
            * 0.55 * strength;
-    let halo = max(12.0 / f, 0.10 * angularH * strength);
-    let haloR = exp(-(theta * theta) / max(halo * halo, 1e-8));
+    let haloR = exp(-(theta * theta) / max(0.0375 * 0.0375, 1e-10));
     col += flareLift(tint, 0.30) * haloR * 0.22 * strength;
-    let vlen = max(0.22 * angularH * strength, 1e-4);
-    let vthick = max(1.0 / f, 0.003 * angularH);
-    let valong = max(1.0 - abs(v) / vlen, 0.0);
-    let ucross = exp(-(u * u) / max(vthick * vthick, 1e-8));
+    let valong = max(1.0 - abs(v) / 0.0825, 0.0);
+    let ucross = exp(-(u * u) / max(0.0012 * 0.0012, 1e-10));
     col += flareLift(tint, 0.50) * pow(valong, 1.6) * ucross
            * 0.18 * strength;
   } else {
-    // MICHAELBAY: hot core, cross streaks, ring, ghost chain
-    let core = max(6.0 / f, 0.05 * angularH * strength);
-    let coreR = exp(-(theta * theta) / max(core * core, 1e-8));
+    let coreR = exp(-(theta * theta) / max(0.01875 * 0.01875, 1e-10));
     col += vec3f(1.0) * coreR * 0.50 * strength;
-
-    let hlen = max(0.55 * angularW * strength, 1e-4);
-    let hthick = max(2.0 / f, 0.008 * angularH);
-    let halong = max(1.0 - abs(u) / hlen, 0.0);
-    let hcross = exp(-(v * v) / max(hthick * hthick, 1e-8));
+    let halong = max(1.0 - abs(u) / 0.367, 0.0);
+    let hcross = exp(-(v * v) / max(0.0030 * 0.0030, 1e-10));
     col += flareLift(tint, 0.25) * pow(halong, 1.4) * hcross
            * 0.50 * strength;
-
-    let vlen = max(0.40 * angularH * strength, 1e-4);
-    let valong = max(1.0 - abs(v) / vlen, 0.0);
-    let vcross = exp(-(u * u) / max(hthick * hthick, 1e-8));
+    let valong = max(1.0 - abs(v) / 0.150, 0.0);
+    let vcross = exp(-(u * u) / max(0.0030 * 0.0030, 1e-10));
     col += flareLift(tint, 0.25) * pow(valong, 1.4) * vcross
            * 0.30 * strength;
-
-    let ringR = max(30.0 / f, 0.28 * angularH * strength);
-    let ringT = max(2.0 / f, 0.01 * angularH);
-    let ringD = (theta - ringR) / max(ringT, 1e-6);
+    let ringD = (theta - 0.105) / max(0.00375, 1e-6);
     let ring = exp(-(ringD * ringD));
     col += flareLift(tint, 0.30) * ring * 0.10 * strength;
-
-    let ghostR = max(4.0 / f, 0.030 * angularH);
-    let step = 0.18 * angularH;
+    let forward = vec3f(1.0, 0.0, 0.0);
+    let fdot = dot(forward, sun);
+    let ftheta = acos(clamp(fdot, -1.0, 1.0));
+    var uc = 0.0;
+    var vc = 0.0;
+    if (abs(fdot) < 0.999999) {
+      let relF = forward - sun * fdot;
+      let phiF = atan2(dot(relF, bitangent), dot(relF, tangent));
+      uc = ftheta * cos(phiF);
+      vc = ftheta * sin(phiF);
+    }
     for (var k = 1; k <= 5; k++) {
-      let fk = f32(k);
-      let gr = ghostR * (0.85 + 0.2 * f32((k * 3) % 4));
       for (var side = -1; side <= 1; side += 2) {
         let fs = f32(side);
-        let gv = fs * step * fk;
-        let gu = 0.0;
+        let offset = fs * 0.18 * f32(k);
+        let gu = uc * (1.0 + offset);
+        let gv = vc * (1.0 + offset);
         let d2 = (u - gu) * (u - gu) + (v - gv) * (v - gv);
-        let g = exp(-d2 / max(gr * gr, 1e-8));
+        let g = exp(-d2 / max(0.01125 * 0.01125, 1e-10));
         let sel = (k + select(1, 0, side == 1)) % 3;
         var gc = flareLift(tint, 0.10);
         if (sel == 1) {
@@ -212,7 +227,7 @@ fn polarFlare(dir : vec3f) -> vec3f {
       }
     }
   }
-  return col * frame.glare.y * frame.extras.y;
+  return col;
 }
 
 @vertex
@@ -226,20 +241,13 @@ fn toneVs(@builtin(vertex_index) vi : u32) -> @builtin(position) vec4f {
 fn toneFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   let dims = vec2f(textureDimensions(hdrTex));
   let uv = frag.xy / dims;
-  let W = frame.up.w;
-  let H = frame.fwd.w;
-  let f = frame.right.w;
-  let a = (frag.xy.x - W * 0.5) / f;
-  let b = (H * 0.5 - frag.xy.y) / f;
-  let dir = normalize(frame.fwd.xyz + a * frame.right.xyz
-                                    + b * frame.up.xyz);
-  // tone.x is HDR exposure: let the light overflow instead of fitting it in.
   let exposure = max(tone.x, 0.0);
   var hdr = textureSample(hdrTex, hdrSamp, uv).rgb;
   let luma = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
   hdr = mix(vec3f(luma), hdr, frame.glare.z);
-  hdr += polarFlare(dir);
   hdr *= exposure;
+  let dir = paneRay(frag.xy);
+  hdr += eyePolarFlare(dir);
   return vec4f(hdr, 1.0);
 }
 `;
@@ -274,6 +282,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private brightness = 1.0;
   private flareMode = 2;
   private flareAlign = -1.0;
+  private eyeFlareMode = 0;
 
   private constructor(private readonly gpu: GpuDevice,
                        private readonly canvas: WgpuCanvasElement,
@@ -475,6 +484,10 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.flareAlign = align;
   }
 
+  setEyeFlare(mode: number): void {
+    this.eyeFlareMode = Math.max(0, Math.min(2, Math.round(mode)));
+  }
+
   get featuresOf(): RenderFeatures {
     return { ...this.features };
   }
@@ -518,11 +531,16 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setGrade(this.mood.grade, GROUND_GRADE);
     const now = (globalThis.performance?.now?.() ?? Date.now()) / 1000.0;
     this.record.setGlare(this.glare, GLARE_BOOST, this.mood.saturation, now);
+    const curvedSide = cam.curvedSide ?? 0;
+    this.record.setPane(curvedSide,
+      curvedSide === 0 ? 0.0 : (cam.curvedEdgeTan ?? 0.0),
+      curvedSide === 0 ? 0.0 : (cam.curvedSpan ?? 0.0),
+      curvedSide === 0 ? 1.0 : (cam.curvedElevationDen ?? 1.0));
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
       new Float32Array([this.brightness, this.flareMode,
-                        this.flareAlign, 0]));
+                        this.flareAlign, this.eyeFlareMode]));
     this.tiles.clear();
 
     // phase one: the kernel queue — generation + the index map, one

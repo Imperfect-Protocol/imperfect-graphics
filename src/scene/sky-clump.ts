@@ -25,14 +25,7 @@ fn skyVs(@builtin(vertex_index) vi : u32) -> @builtin(position) vec4f {
 fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   // reconstruct the pixel's view ray from the framebuffer position —
   // the same pinhole the CPU path walks per pixel
-  let px = frag.xy;
-  let W = frame.up.w;
-  let H = frame.fwd.w;
-  let f = frame.right.w;
-  let a = (px.x - W * 0.5) / f;
-  let b = (H * 0.5 - px.y) / f;
-  let dir = normalize(frame.fwd.xyz + a * frame.right.xyz
-                                    + b * frame.up.xyz);
+  let dir = paneRay(frag.xy);
   // the gradient: fog at the horizon, deepening with elevation —
   // the mood's own colours from the uniform (0..255, normalised)
   let t = clamp(dir.z / SKY_GRAD_SIN, 0.0, 1.0);

@@ -48,7 +48,7 @@ const TILE_CAP : u32 = ${TILE_CAP};
 // the conditional-ops law of this pipeline.
 fn indexOne(gi : u32, centre : vec3f, radius : f32) {
   atomicStore(&flags[gi], 0u);
-  let clip = frame.viewProj * vec4f(centre, 1.0);
+  let clip = paneProject(centre);
   if (clip.w <= 0.25) {
     return;                               // behind the camera
   }
@@ -107,7 +107,7 @@ fn indexQuad(gi : u32, q : Quad) {
   var farX0 = 1e9; var farX1 = -1e9;
   var farY0 = 1e9; var farY1 = -1e9;
   for (var i = 0; i < 4; i = i + 1) {
-    let clip = frame.viewProj * vec4f(corners[i], 1.0);
+    let clip = paneProject(corners[i]);
     if (clip.w <= 0.25) {
       continue;                        // this corner is behind the eye
     }

@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — the checker toggle and the iris exposure). */
 export class FrameRecord {
-  static readonly BYTES = 272;
+  static readonly BYTES = 288;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -193,6 +193,17 @@ export class FrameRecord {
     this.words[o + 1] = Math.max(0.0, boost);
     this.words[o + 2] = Math.max(0.0, saturation);
     this.words[o + 3] = time;
+  }
+
+  /** The pane projection row: curved side (-1/0/+1), seam edge tan,
+   *  horizontal angular span, vertical elevation denominator. */
+  setPane(side: number, edgeTan: number, span: number,
+          elevationDen: number): void {
+    const o = 68;
+    this.words[o] = side;
+    this.words[o + 1] = edgeTan;
+    this.words[o + 2] = span;
+    this.words[o + 3] = elevationDen;
   }
 
   get data(): Float32Array {

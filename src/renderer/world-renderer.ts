@@ -51,4 +51,8 @@ export interface WorldRenderer {
    *  one optical windshield means every pane renders the same flare
    *  strength across the curved seams. */
   setFlareAlign(align: number): void;
+
+  /** The eye-polar lens-flare family (0 none, 1 panavision, 2 michaelbay).
+   *  Rendered per pixel in the tone pass from the shared eye ray field. */
+  setEyeFlare(mode: number): void;
 }
