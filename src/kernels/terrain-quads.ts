@@ -258,7 +258,22 @@ fn terrainVs(@location(0) corner : vec3f,
 
 @fragment
 fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
-  let p = v.world;
+  // Curved side panes map screen x to azimuth (not a projective plane),
+  // so a linearly interpolated v.world drifts across a triangle and warps
+  // the runway/ground paint. Reconstruct the exact ground point from the
+  // pane ray and the local terrain height — cheap per-fragment correction
+  // (one heightAt refinement), flat panes keep the exact projective path.
+  var p = v.world;
+  if (abs(frame.pane.x) > 0.5) {
+    let ray = paneRay(v.pos.xy);
+    if (ray.z < -1e-4) {
+      let t0 = (p.z - frame.camPos.z) / ray.z;
+      let q = frame.camPos.xyz + ray * t0;
+      let h = heightAt(q.xy);
+      let t1 = (h - frame.camPos.z) / ray.z;
+      p = frame.camPos.xyz + ray * t1;
+    }
+  }
   let t = distance(p, frame.camPos.xyz);
   // the pixel's ground footprint (the CPU path's per-pixel steps, by
   // derivative) drives every box filter below — the exact CPU filter
