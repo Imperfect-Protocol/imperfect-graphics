@@ -32,6 +32,7 @@ struct Frame {
   eyeRight : vec4f,     // shared eye right axis (xyz)
   eyeUp    : vec4f,     // shared eye up axis (xyz)
   flareCenter : vec4f,  // EMA-smoothed flare anchor direction (world xyz)
+  viewCenter  : vec4f,  // x = projection centre x, y = projection centre y (fb px)
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 
@@ -50,11 +51,11 @@ struct Frame {
 // perspective); the inner seam matches the front edge ray for every row.
 fn paneRay(px : vec2f) -> vec3f {
   let W = frame.up.w;
-  let H = frame.fwd.w;
   let f = frame.right.w;
+  let C = frame.viewCenter.xy;
   if (abs(frame.pane.x) < 0.5) {
-    let a = (px.x - W * 0.5) / f;
-    let b = (H * 0.5 - px.y) / f;
+    let a = (px.x - C.x) / f;
+    let b = (C.y - px.y) / f;
     return normalize(frame.fwd.xyz + a * frame.right.xyz
                                       + b * frame.up.xyz);
   }
@@ -65,7 +66,7 @@ fn paneRay(px : vec2f) -> vec3f {
   let edgeAz = atan(edgeTan);
   let az = select(-(edgeAz + (1.0 - t) * azSpan),
                   edgeAz + t * azSpan, paneSide > 0.0);
-  let b = (H * 0.5 - px.y) / f;
+  let b = (C.y - px.y) / f;
   return normalize(frame.fwd.xyz + tan(az) * frame.right.xyz
                                     + b * frame.up.xyz);
 }
@@ -92,7 +93,7 @@ fn paneProject(world : vec3f) -> vec4f {
   let t = select((az + edgeAz + azSpan) / azSpan,
                  (az - edgeAz) / azSpan, paneSide > 0.0);
   let x = t * frame.up.w;
-  let y = frame.fwd.w * 0.5 - frame.right.w * (zu / xf);
+  let y = frame.viewCenter.y - frame.right.w * (zu / xf);
   let ndcX = (x / frame.up.w) * 2.0 - 1.0;
   let ndcY = 1.0 - (y / frame.fwd.w) * 2.0;
   return vec4f(ndcX * flatClip.w, ndcY * flatClip.w,

@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — the checker toggle and the iris exposure). */
 export class FrameRecord {
-  static readonly BYTES = 352;
+  static readonly BYTES = 368;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -231,6 +231,15 @@ export class FrameRecord {
     this.words[o] = direction[0];
     this.words[o + 1] = direction[1];
     this.words[o + 2] = direction[2];
+    this.words[o + 3] = 0;
+  }
+
+  /** Projection centre in framebuffer pixels (x, y). */
+  setViewCenter(cx: number, cy: number): void {
+    const o = 88;
+    this.words[o] = cx;
+    this.words[o + 1] = cy;
+    this.words[o + 2] = 0;
     this.words[o + 3] = 0;
   }
 

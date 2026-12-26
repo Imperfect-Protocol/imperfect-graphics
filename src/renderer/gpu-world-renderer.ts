@@ -102,6 +102,7 @@ struct Frame {
   eyeRight : vec4f,
   eyeUp    : vec4f,
   flareCenter : vec4f,
+  viewCenter : vec4f,
 };
 
 @group(0) @binding(0) var hdrTex : texture_2d<f32>;
@@ -116,11 +117,11 @@ fn flareLift(tint : vec3f, lift : f32) -> vec3f {
 // The pane ray law: flat front pinhole, curved eye-centred side panes.
 fn paneRay(px : vec2f) -> vec3f {
   let W = frame.up.w;
-  let H = frame.fwd.w;
   let f = frame.right.w;
+  let C = frame.viewCenter.xy;
   if (abs(frame.pane.x) < 0.5) {
-    let a = (px.x - W * 0.5) / f;
-    let b = (H * 0.5 - px.y) / f;
+    let a = (px.x - C.x) / f;
+    let b = (C.y - px.y) / f;
     return normalize(frame.fwd.xyz + a * frame.right.xyz
                                       + b * frame.up.xyz);
   }
@@ -131,7 +132,7 @@ fn paneRay(px : vec2f) -> vec3f {
   let edgeAz = atan(edgeTan);
   let az = select(-(edgeAz + (1.0 - t) * azSpan),
                   edgeAz + t * azSpan, paneSide > 0.0);
-  let b = (H * 0.5 - px.y) / f;
+  let b = (C.y - px.y) / f;
   return normalize(frame.fwd.xyz + tan(az) * frame.right.xyz
                                     + b * frame.up.xyz);
 }
@@ -515,9 +516,14 @@ export class GpuWorldRenderer implements WorldRenderer {
     // the camera adopts this frame's pinhole in FRAMEBUFFER units: the
     // focal scales from CSS px, and the record's W/H follow it — the VP
     // and every screen-space law share one consistent space
-    const focalFb = cam.f * (this.fbW / Math.max(1, cam.W));
+    const scaleX = this.fbW / Math.max(1, cam.W);
+    const scaleY = this.fbH / Math.max(1, cam.H);
+    const focalFb = cam.f * scaleX;
+    const cxFb = cam.cx * scaleX;
+    const cyFb = cam.cy * scaleY;
     this.scene.camera.adopt(
-      { ...cam, f: focalFb, W: this.fbW, H: this.fbH }, focalFb);
+      { ...cam, f: focalFb, cx: cxFb, cy: cyFb,
+        W: this.fbW, H: this.fbH }, focalFb);
     // the altitude law: the checker's level from the eye height
     const eyeLevel = Math.max(0.0, Math.min(MIP_LEVELS - 1.0,
       Math.log2(Math.max(eyeHeight, 1e-6) / ALT_PER_LEVEL)));
@@ -556,6 +562,7 @@ export class GpuWorldRenderer implements WorldRenderer {
       cam.eyeRight ?? [cam.rx, cam.ry, cam.rz],
       cam.eyeUp ?? [cam.ux, cam.uy, cam.uz]);
     this.record.setFlareCenter(this.flareCenter ?? this.mood.sunDir);
+    this.record.setViewCenter(cxFb, cyFb);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
