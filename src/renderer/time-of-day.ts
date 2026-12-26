@@ -42,6 +42,11 @@ export interface SkyMood {
  *  the ground softer — both stay readable under any hour). */
 export const GROUND_GRADE = 0.55;
 
+/** Convert a dB offset to a linear gain. */
+function dbGain(db: number): number {
+  return 10 ** (db / 20);
+}
+
 /** Normalise a direction triple (the table writes readable vectors). */
 function unit(x: number, y: number, z: number):
     readonly [number, number, number] {
@@ -57,7 +62,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [184, 200, 214],
     disc: [255, 253, 242],
     discSize: 0.035,
-    brightness: 1.0,
+    brightness: 1.0 * dbGain(3),   // noon +3 dB
     ambient: 1.0,
     cloud: [250, 252, 255],
     grade: [255, 255, 255],
@@ -70,7 +75,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [222, 156, 158],
     disc: [255, 214, 170],
     discSize: 0.075,
-    brightness: 1.0,
+    brightness: 1.0 * dbGain(-6),  // sunrise -6 dB
     ambient: 0.88,
     cloud: [255, 196, 208],
     grade: [255, 208, 224],
@@ -83,7 +88,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [232, 150, 104],
     disc: [255, 140, 64],
     discSize: 0.09,
-    brightness: 1.0,
+    brightness: 1.0 * dbGain(-6),  // sunset -6 dB
     ambient: 0.85,
     cloud: [255, 186, 150],
     grade: [255, 180, 120],
@@ -96,7 +101,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [128, 116, 150],
     disc: [200, 180, 210],
     discSize: 0.035,
-    brightness: 0.12,
+    brightness: 0.12,             // dusk +0 dB
     ambient: 0.62,
     cloud: [176, 168, 196],
     grade: [238, 172, 192],
@@ -109,7 +114,7 @@ export const SKY_MOODS: Readonly<Record<TimeOfDay, SkyMood>> = {
     fog: [150, 132, 152],
     disc: [235, 205, 215],
     discSize: 0.035,
-    brightness: 0.15,
+    brightness: 0.15,             // dawn +0 dB
     ambient: 0.66,
     cloud: [216, 196, 212],
     grade: [214, 186, 202],
