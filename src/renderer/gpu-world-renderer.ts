@@ -98,6 +98,9 @@ struct Frame {
   grade    : vec4f,
   glare    : vec4f,
   pane     : vec4f,
+  eyeFwd   : vec4f,
+  eyeRight : vec4f,
+  eyeUp    : vec4f,
 };
 
 @group(0) @binding(0) var hdrTex : texture_2d<f32>;
@@ -120,22 +123,16 @@ fn paneRay(px : vec2f) -> vec3f {
     return normalize(frame.fwd.xyz + a * frame.right.xyz
                                       + b * frame.up.xyz);
   }
-  let side = sign(frame.pane.x);
+  let paneSide = sign(frame.pane.x);
   let edgeTan = frame.pane.y;
-  let span = frame.pane.z;
-  let elevDen = frame.pane.w;
+  let azSpan = frame.pane.z;
   let t = px.x / W;
   let edgeAz = atan(edgeTan);
-  let az = select(-(edgeAz + (1.0 - t) * span),
-                  edgeAz + t * span, side > 0.0);
+  let az = select(-(edgeAz + (1.0 - t) * azSpan),
+                  edgeAz + t * azSpan, paneSide > 0.0);
   let b = (H * 0.5 - px.y) / f;
-  let el = atan(b / elevDen);
-  let ce = cos(el);
-  let se = sin(el);
-  let ca = cos(az);
-  let sa = sin(az);
-  return normalize(frame.fwd.xyz * (ce * ca)
-    + frame.right.xyz * (ce * sa) + frame.up.xyz * se);
+  return normalize(frame.fwd.xyz + tan(az) * frame.right.xyz
+                                    + b * frame.up.xyz);
 }
 
 // THE EYE-POLAR LENS FLARE: one continuous angular field around the sun
@@ -147,24 +144,25 @@ fn eyePolarFlare(worldDir : vec3f) -> vec3f {
     return vec3f(0.0);
   }
   let sunWorld = normalize(frame.sunDir.xyz);
-  let align = max(dot(normalize(frame.fwd.xyz), sunWorld), 0.0);
+  let align = max(dot(normalize(frame.eyeFwd.xyz), sunWorld), 0.0);
   if (align <= 0.05) {
     return vec3f(0.0);
   }
-  let eyeDir = normalize(vec3f(dot(worldDir, frame.fwd.xyz),
-    dot(worldDir, frame.right.xyz), dot(worldDir, frame.up.xyz)));
-  let sun = normalize(vec3f(dot(sunWorld, frame.fwd.xyz),
-    dot(sunWorld, frame.right.xyz), dot(sunWorld, frame.up.xyz)));
+  let eyeDir = normalize(vec3f(dot(worldDir, frame.eyeFwd.xyz),
+    dot(worldDir, frame.eyeRight.xyz), dot(worldDir, frame.eyeUp.xyz)));
+  let sun = normalize(vec3f(dot(sunWorld, frame.eyeFwd.xyz),
+    dot(sunWorld, frame.eyeRight.xyz), dot(sunWorld, frame.eyeUp.xyz)));
   let disc = frame.zenith.w;
   let s = clamp((disc - 0.035) / 0.055, 0.0, 1.0);
   let strength = align * align * (0.75 + 0.6 * s)
     * frame.extras.y * tone.x * frame.glare.y;
   let theta = acos(clamp(dot(eyeDir, sun), -1.0, 1.0));
-  var ref = vec3f(0.0, 1.0, 0.0);
+  var referenceAxis = vec3f(0.0, 1.0, 0.0);
   if (abs(sun.y) > 0.999) {
-    ref = vec3f(0.0, 0.0, 1.0);
+    referenceAxis = vec3f(0.0, 0.0, 1.0);
   }
-  let tangent = normalize(ref - sun * dot(ref, sun));
+  let tangent = normalize(referenceAxis
+    - sun * dot(referenceAxis, sun));
   let bitangent = normalize(cross(sun, tangent));
   let rel = eyeDir - sun * dot(eyeDir, sun);
   let phi = atan2(dot(rel, bitangent), dot(rel, tangent));
@@ -536,6 +534,10 @@ export class GpuWorldRenderer implements WorldRenderer {
       curvedSide === 0 ? 0.0 : (cam.curvedEdgeTan ?? 0.0),
       curvedSide === 0 ? 0.0 : (cam.curvedSpan ?? 0.0),
       curvedSide === 0 ? 1.0 : (cam.curvedElevationDen ?? 1.0));
+    this.record.setEyeAxes(
+      cam.eyeForward ?? [cam.fx, cam.fy, cam.fz],
+      cam.eyeRight ?? [cam.rx, cam.ry, cam.rz],
+      cam.eyeUp ?? [cam.ux, cam.uy, cam.uz]);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,

@@ -25,6 +25,11 @@ export interface ViewCamera {
   curvedEdgeTan?: number;
   curvedSpan?: number;
   curvedElevationDen?: number;
+  /** Shared eye axes for the eye-polar flare field (independent of a
+   *  three-view pane's yaw); default to the camera axes. */
+  eyeForward?: readonly [number, number, number];
+  eyeRight?: readonly [number, number, number];
+  eyeUp?: readonly [number, number, number];
 }
 
 export class Camera {

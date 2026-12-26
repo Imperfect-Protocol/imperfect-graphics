@@ -27,13 +27,26 @@ struct Frame {
   extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
   glare    : vec4f,     // x = HDR glare amount, y = boost, z = saturation, w = time s
-  pane     : vec4f,     // x = curved side (-1 left, 0 flat, +1 right), y = edge tan, z = span rad, w = elevation denominator
+  pane     : vec4f,     // x = curved side (-1 left, 0 flat, +1 right), y = edge tan, z = span rad, w = 1.0
+  eyeFwd   : vec4f,     // shared eye forward axis (xyz)
+  eyeRight : vec4f,     // shared eye right axis (xyz)
+  eyeUp    : vec4f,     // shared eye up axis (xyz)
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 
+// the world's textures (group 0, shared by every kernel and shader):
+// the height field (r32float, textureLoad only — unfilterable), the
+// biome map (r8uint), and the tileable variation noise + its sampler
+@group(0) @binding(1) var heightTex : texture_2d<f32>;
+@group(0) @binding(2) var biomeTex : texture_2d<u32>;
+@group(0) @binding(3) var noiseTex : texture_2d<f32>;
+@group(0) @binding(4) var noiseSamp : sampler;
+@group(0) @binding(5) var smoothTex : texture_2d<f32>;
+@group(0) @binding(6) var depthTex : texture_2d<f32>;
+
 // The windshield pane projection: front is the exact flat pinhole; side
-// panes use the eye-centred curved (spherical azimuth/elevation) mapping
-// whose inner seam matches the front edge ray for every pixel row.
+// panes map the eye's horizontal angle to x (vertical stays flat
+// perspective); the inner seam matches the front edge ray for every row.
 fn paneRay(px : vec2f) -> vec3f {
   let W = frame.up.w;
   let H = frame.fwd.w;
@@ -44,58 +57,46 @@ fn paneRay(px : vec2f) -> vec3f {
     return normalize(frame.fwd.xyz + a * frame.right.xyz
                                       + b * frame.up.xyz);
   }
-  let side = sign(frame.pane.x);
+  let paneSide = sign(frame.pane.x);
   let edgeTan = frame.pane.y;
-  let span = frame.pane.z;
-  let elevDen = frame.pane.w;
+  let azSpan = frame.pane.z;
   let t = px.x / W;
   let edgeAz = atan(edgeTan);
-  let az = select(-(edgeAz + (1.0 - t) * span),
-                  edgeAz + t * span, side > 0.0);
+  let az = select(-(edgeAz + (1.0 - t) * azSpan),
+                  edgeAz + t * azSpan, paneSide > 0.0);
   let b = (H * 0.5 - px.y) / f;
-  let el = atan(b / elevDen);
-  let ce = cos(el);
-  let se = sin(el);
-  let ca = cos(az);
-  let sa = sin(az);
-  return normalize(frame.fwd.xyz * (ce * ca)
-    + frame.right.xyz * (ce * sa) + frame.up.xyz * se);
+  return normalize(frame.fwd.xyz + tan(az) * frame.right.xyz
+                                    + b * frame.up.xyz);
 }
 
 fn paneProject(world : vec3f) -> vec4f {
-  let flat = frame.viewProj * vec4f(world, 1.0);
+  let flatClip = frame.viewProj * vec4f(world, 1.0);
   if (abs(frame.pane.x) < 0.5) {
-    return flat;
+    return flatClip;
   }
   let rel = world - frame.camPos.xyz;
   let xf = dot(rel, frame.fwd.xyz);
+  if (xf <= 0.2) {
+    // Behind the eye: let the standard near-plane clip handle it instead
+    // of letting atan2 wrap the curved screen x across the pane.
+    return flatClip;
+  }
   let yr = dot(rel, frame.right.xyz);
   let zu = dot(rel, frame.up.xyz);
-  let side = sign(frame.pane.x);
+  let paneSide = sign(frame.pane.x);
   let edgeTan = frame.pane.y;
-  let span = frame.pane.z;
-  let elevDen = frame.pane.w;
+  let azSpan = frame.pane.z;
   let edgeAz = atan(edgeTan);
   let az = atan2(yr, xf);
-  let t = select((az + edgeAz + span) / span,
-                 (az - edgeAz) / span, side > 0.0);
+  let t = select((az + edgeAz + azSpan) / azSpan,
+                 (az - edgeAz) / azSpan, paneSide > 0.0);
   let x = t * frame.up.w;
-  let el = atan2(zu, sqrt(xf * xf + yr * yr));
-  let b = tan(el) * elevDen;
-  let y = frame.fwd.w * 0.5 - frame.right.w * b;
+  let y = frame.fwd.w * 0.5 - frame.right.w * (zu / xf);
   let ndcX = (x / frame.up.w) * 2.0 - 1.0;
   let ndcY = 1.0 - (y / frame.fwd.w) * 2.0;
-  return vec4f(ndcX * flat.w, ndcY * flat.w, flat.z, flat.w);
+  return vec4f(ndcX * flatClip.w, ndcY * flatClip.w,
+               flatClip.z, flatClip.w);
 }
-// the world's textures (group 0, shared by every kernel and shader):
-// the height field (r32float, textureLoad only — unfilterable), the
-// biome map (r8uint), and the tileable variation noise + its sampler
-@group(0) @binding(1) var heightTex : texture_2d<f32>;
-@group(0) @binding(2) var biomeTex : texture_2d<u32>;
-@group(0) @binding(3) var noiseTex : texture_2d<f32>;
-@group(0) @binding(4) var noiseSamp : sampler;
-@group(0) @binding(5) var smoothTex : texture_2d<f32>;
-@group(0) @binding(6) var depthTex : texture_2d<f32>;
 
 // --- the world's constants (land.ts / ground.ts / cockpit.ts) ------
 const TEX   : i32 = 512;      // the map's side, texels

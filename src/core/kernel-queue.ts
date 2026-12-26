@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — the checker toggle and the iris exposure). */
 export class FrameRecord {
-  static readonly BYTES = 288;
+  static readonly BYTES = 336;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -204,6 +204,25 @@ export class FrameRecord {
     this.words[o + 1] = edgeTan;
     this.words[o + 2] = span;
     this.words[o + 3] = elevationDen;
+  }
+
+  /** Shared eye axes for the eye-polar flare field. */
+  setEyeAxes(fwd: readonly [number, number, number],
+             right: readonly [number, number, number],
+             up: readonly [number, number, number]): void {
+    const o = 72;
+    this.words[o] = fwd[0];
+    this.words[o + 1] = fwd[1];
+    this.words[o + 2] = fwd[2];
+    this.words[o + 3] = 0;
+    this.words[o + 4] = right[0];
+    this.words[o + 5] = right[1];
+    this.words[o + 6] = right[2];
+    this.words[o + 7] = 0;
+    this.words[o + 8] = up[0];
+    this.words[o + 9] = up[1];
+    this.words[o + 10] = up[2];
+    this.words[o + 11] = 0;
   }
 
   get data(): Float32Array {
