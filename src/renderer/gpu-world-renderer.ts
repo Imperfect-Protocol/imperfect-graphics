@@ -110,11 +110,8 @@ struct Frame {
 @group(0) @binding(2) var<uniform> tone : vec4f;
 @group(0) @binding(3) var<uniform> frame : Frame;
 
-fn flareLift(tint : vec3f, lift : f32) -> vec3f {
-  return mix(tint, vec3f(1.0), lift);
-}
-
-// The pane ray law: flat front pinhole, curved eye-centred side panes.
+// Shared pane ray law (kept for GPU-side projection helpers; the 2D lens
+// flare itself is drawn on the whole-panel flareCanvas, not per pixel).
 fn paneRay(px : vec2f) -> vec3f {
   let W = frame.up.w;
   let f = frame.right.w;
@@ -137,104 +134,6 @@ fn paneRay(px : vec2f) -> vec3f {
                                     + b * frame.up.xyz);
 }
 
-// THE EYE-POLAR LENS FLARE: one continuous angular field around the sun
-// in the shared eye frame. Geometry uses fixed angular constants; the
-// brightness/exposure/attenuation scales only colour intensity.
-fn eyePolarFlare(worldDir : vec3f) -> vec3f {
-  let mode = tone.w;
-  if (mode < 0.5 || frame.fog.w <= 0.001) {
-    return vec3f(0.0);
-  }
-  let actualSun = normalize(frame.sunDir.xyz);
-  let align = max(dot(normalize(frame.eyeFwd.xyz), actualSun), 0.0);
-  if (align <= 0.05) {
-    return vec3f(0.0);
-  }
-  let centerWorld = normalize(frame.flareCenter.xyz);
-  let eyeDir = normalize(vec3f(dot(worldDir, frame.eyeFwd.xyz),
-    dot(worldDir, frame.eyeRight.xyz), dot(worldDir, frame.eyeUp.xyz)));
-  let sun = normalize(vec3f(dot(centerWorld, frame.eyeFwd.xyz),
-    dot(centerWorld, frame.eyeRight.xyz), dot(centerWorld, frame.eyeUp.xyz)));
-  let sizeScale = max(frame.pane.w, 0.0);
-  if (sizeScale <= 0.0) {
-    return vec3f(0.0);
-  }
-  let disc = frame.zenith.w;
-  let s = clamp((disc - 0.035) / 0.055, 0.0, 1.0);
-  let strength = align * align * (0.75 + 0.6 * s)
-    * frame.extras.y * tone.x * frame.glare.y;
-  let theta = acos(clamp(dot(eyeDir, sun), -1.0, 1.0)) / sizeScale;
-  var referenceAxis = vec3f(0.0, 1.0, 0.0);
-  if (abs(sun.y) > 0.999) {
-    referenceAxis = vec3f(0.0, 0.0, 1.0);
-  }
-  let tangent = normalize(referenceAxis
-    - sun * dot(referenceAxis, sun));
-  let bitangent = normalize(cross(sun, tangent));
-  let rel = eyeDir - sun * dot(eyeDir, sun);
-  let phi = atan2(dot(rel, bitangent), dot(rel, tangent));
-  let u = theta * cos(phi);
-  let v = theta * sin(phi);
-  let tint = frame.sunTint.xyz / 255.0;
-  var col = vec3f(0.0);
-  if (mode < 1.5) {
-    let along = max(1.0 - abs(u) / 0.60, 0.0);
-    let crossV = exp(-(v * v) / max(0.0025 * 0.0025, 1e-10));
-    col += flareLift(tint, 0.30) * pow(along, 1.6) * crossV
-           * 0.55 * strength;
-    let haloR = exp(-(theta * theta) / max(0.0375 * 0.0375, 1e-10));
-    col += flareLift(tint, 0.30) * haloR * 0.22 * strength;
-    let valong = max(1.0 - abs(v) / 0.0825, 0.0);
-    let ucross = exp(-(u * u) / max(0.0012 * 0.0012, 1e-10));
-    col += flareLift(tint, 0.50) * pow(valong, 1.6) * ucross
-           * 0.18 * strength;
-  } else {
-    let coreR = exp(-(theta * theta) / max(0.01875 * 0.01875, 1e-10));
-    col += vec3f(1.0) * coreR * 0.50 * strength;
-    let halong = max(1.0 - abs(u) / 0.367, 0.0);
-    let hcross = exp(-(v * v) / max(0.0030 * 0.0030, 1e-10));
-    col += flareLift(tint, 0.25) * pow(halong, 1.4) * hcross
-           * 0.50 * strength;
-    let valong = max(1.0 - abs(v) / 0.150, 0.0);
-    let vcross = exp(-(u * u) / max(0.0030 * 0.0030, 1e-10));
-    col += flareLift(tint, 0.25) * pow(valong, 1.4) * vcross
-           * 0.30 * strength;
-    let ringD = (theta - 0.105) / max(0.00375, 1e-6);
-    let ring = exp(-(ringD * ringD));
-    col += flareLift(tint, 0.30) * ring * 0.10 * strength;
-    let forward = vec3f(1.0, 0.0, 0.0);
-    let fdot = dot(forward, sun);
-    let ftheta = acos(clamp(fdot, -1.0, 1.0));
-    var uc = 0.0;
-    var vc = 0.0;
-    if (abs(fdot) < 0.999999) {
-      let relF = forward - sun * fdot;
-      let phiF = atan2(dot(relF, bitangent), dot(relF, tangent));
-      uc = ftheta * cos(phiF) / sizeScale;
-      vc = ftheta * sin(phiF) / sizeScale;
-    }
-    for (var k = 1; k <= 5; k++) {
-      for (var side = -1; side <= 1; side += 2) {
-        let fs = f32(side);
-        let offset = fs * 0.18 * f32(k);
-        let gu = uc * (1.0 + offset);
-        let gv = vc * (1.0 + offset);
-        let d2 = (u - gu) * (u - gu) + (v - gv) * (v - gv);
-        let g = exp(-d2 / max(0.01125 * 0.01125, 1e-10));
-        let sel = (k + select(1, 0, side == 1)) % 3;
-        var gc = flareLift(tint, 0.10);
-        if (sel == 1) {
-          gc = mix(tint, vec3f(120.0, 190.0, 255.0) / 255.0, 0.45);
-        } else if (sel == 2) {
-          gc = mix(tint, vec3f(200.0, 140.0, 255.0) / 255.0, 0.45);
-        }
-        col += gc * g * 0.10 * strength;
-      }
-    }
-  }
-  return col;
-}
-
 @vertex
 fn toneVs(@builtin(vertex_index) vi : u32) -> @builtin(position) vec4f {
   var corners = array<vec2f, 3>(
@@ -251,8 +150,6 @@ fn toneFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   let luma = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
   hdr = mix(vec3f(luma), hdr, frame.glare.z);
   hdr *= exposure;
-  let dir = paneRay(frag.xy);
-  hdr += eyePolarFlare(dir);
   return vec4f(hdr, 1.0);
 }
 `;
@@ -287,7 +184,6 @@ export class GpuWorldRenderer implements WorldRenderer {
   private brightness = 1.0;
   private flareMode = 2;
   private flareAlign = -1.0;
-  private eyeFlareMode = 0;
   private flareScale = 1.0;
   private flareCenter: readonly [number, number, number] | null = null;
 
@@ -491,10 +387,6 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.flareAlign = align;
   }
 
-  setEyeFlare(mode: number): void {
-    this.eyeFlareMode = Math.max(0, Math.min(2, Math.round(mode)));
-  }
-
   setFlareScale(scale: number): void {
     this.flareScale = Math.max(0.0, Math.min(2.5,
       Number.isFinite(scale) ? scale : 0.0));
@@ -567,7 +459,7 @@ export class GpuWorldRenderer implements WorldRenderer {
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
       new Float32Array([this.brightness, this.flareMode,
-                        this.flareAlign, this.eyeFlareMode]));
+                        this.flareAlign, 0.0]));
     this.tiles.clear();
 
     // phase one: the kernel queue — generation + the index map, one
