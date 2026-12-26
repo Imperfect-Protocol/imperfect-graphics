@@ -65,8 +65,11 @@ fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
                    + 0.05 * sin(9.0 * phi + 0.6));
     let radius = disc * (1.0 + wob);
     let solid = 1.0 - smoothstep(radius * 0.30, radius, theta);
-    let glowR = disc * SUN_GLOW * (1.0 + 0.8 * s);
-    let glow = clamp(1.0 - theta / glowR, 0.0, 1.0);
+    let glowScale = max(frame.pane.w, 0.0);
+    let glowR = disc * SUN_GLOW * (1.0 + 0.8 * s) * 0.65
+      * max(glowScale, 0.001);
+    let glow = clamp(1.0 - theta / glowR, 0.0, 1.0)
+      * select(0.0, 1.0, glowScale > 0.0);
     col = mix(col, core, solid);
     col += mix(tint, vec3f(1.0), 0.20) * (0.10 + 0.35 * s)
            * frame.fog.w * glow * glow * (1.0 - solid) * frame.glare.y;

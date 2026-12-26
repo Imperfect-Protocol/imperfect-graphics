@@ -152,11 +152,15 @@ fn eyePolarFlare(worldDir : vec3f) -> vec3f {
     dot(worldDir, frame.eyeRight.xyz), dot(worldDir, frame.eyeUp.xyz)));
   let sun = normalize(vec3f(dot(sunWorld, frame.eyeFwd.xyz),
     dot(sunWorld, frame.eyeRight.xyz), dot(sunWorld, frame.eyeUp.xyz)));
+  let sizeScale = max(frame.pane.w, 0.0);
+  if (sizeScale <= 0.0) {
+    return vec3f(0.0);
+  }
   let disc = frame.zenith.w;
   let s = clamp((disc - 0.035) / 0.055, 0.0, 1.0);
   let strength = align * align * (0.75 + 0.6 * s)
     * frame.extras.y * tone.x * frame.glare.y;
-  let theta = acos(clamp(dot(eyeDir, sun), -1.0, 1.0));
+  let theta = acos(clamp(dot(eyeDir, sun), -1.0, 1.0)) / sizeScale;
   var referenceAxis = vec3f(0.0, 1.0, 0.0);
   if (abs(sun.y) > 0.999) {
     referenceAxis = vec3f(0.0, 0.0, 1.0);
@@ -203,8 +207,8 @@ fn eyePolarFlare(worldDir : vec3f) -> vec3f {
     if (abs(fdot) < 0.999999) {
       let relF = forward - sun * fdot;
       let phiF = atan2(dot(relF, bitangent), dot(relF, tangent));
-      uc = ftheta * cos(phiF);
-      vc = ftheta * sin(phiF);
+      uc = ftheta * cos(phiF) / sizeScale;
+      vc = ftheta * sin(phiF) / sizeScale;
     }
     for (var k = 1; k <= 5; k++) {
       for (var side = -1; side <= 1; side += 2) {
@@ -281,6 +285,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private flareMode = 2;
   private flareAlign = -1.0;
   private eyeFlareMode = 0;
+  private flareScale = 1.0;
 
   private constructor(private readonly gpu: GpuDevice,
                        private readonly canvas: WgpuCanvasElement,
@@ -486,6 +491,11 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.eyeFlareMode = Math.max(0, Math.min(2, Math.round(mode)));
   }
 
+  setFlareScale(scale: number): void {
+    this.flareScale = Math.max(0.0, Math.min(2.5,
+      Number.isFinite(scale) ? scale : 0.0));
+  }
+
   get featuresOf(): RenderFeatures {
     return { ...this.features };
   }
@@ -533,7 +543,7 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setPane(curvedSide,
       curvedSide === 0 ? 0.0 : (cam.curvedEdgeTan ?? 0.0),
       curvedSide === 0 ? 0.0 : (cam.curvedSpan ?? 0.0),
-      curvedSide === 0 ? 1.0 : (cam.curvedElevationDen ?? 1.0));
+      this.flareScale);
     this.record.setEyeAxes(
       cam.eyeForward ?? [cam.fx, cam.fy, cam.fz],
       cam.eyeRight ?? [cam.rx, cam.ry, cam.rz],

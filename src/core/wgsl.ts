@@ -27,7 +27,7 @@ struct Frame {
   extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
   glare    : vec4f,     // x = HDR glare amount, y = boost, z = saturation, w = time s
-  pane     : vec4f,     // x = curved side (-1 left, 0 flat, +1 right), y = edge tan, z = span rad, w = 1.0
+  pane     : vec4f,     // x = curved side (-1 left, 0 flat, +1 right), y = edge tan, z = span rad, w = flare visibility scale
   eyeFwd   : vec4f,     // shared eye forward axis (xyz)
   eyeRight : vec4f,     // shared eye right axis (xyz)
   eyeUp    : vec4f,     // shared eye up axis (xyz)
