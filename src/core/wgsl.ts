@@ -393,11 +393,58 @@ fn colourPick(p: vec2f, biome: i32) -> f32 {
   return clamp((m - 0.2) / 0.6, 0.0, 1.0);
 }
 
+// Distant forest canopy: replay the exact GPU flora planting lattice
+// (20 m cells, 3 tries/cell at 0.85 density, same salts/offsets/radii)
+// and return the nearest tree's palette colour inside its canopy.
+fn forestCanopyColour(p: vec2f) -> vec4f {
+  let cell = 20.0;
+  let maxR = 6.1;
+  let ix0 = i32(floor((p.x - maxR) / cell));
+  let ix1 = i32(floor((p.x + maxR) / cell));
+  let iy0 = i32(floor((p.y - maxR) / cell));
+  let iy1 = i32(floor((p.y + maxR) / cell));
+  var bestD2 = 1e9;
+  var hit = false;
+  var best = vec3f(0.0);
+  for (var ix = ix0; ix <= ix1; ix++) {
+    for (var iy = iy0; iy <= iy1; iy++) {
+      for (var k = 0; k < 3; k++) {
+        let ks = u32(k) * 16u;
+        if (waterHash(ix, iy, 1u + ks) >= 0.85) {
+          continue;
+        }
+        let fx = 0.15 + 0.7 * waterHash(ix, iy, 2u + ks);
+        let fy = 0.15 + 0.7 * waterHash(ix, iy, 3u + ks);
+        let tx = (f32(ix) + (f32(k) + fx) / 3.0) * cell;
+        let ty = (f32(iy) + fy) * cell;
+        let r = 3.0 + 1.5 * waterHash(ix, iy, 5u + ks);
+        let conifer = waterHash(ix, iy, 6u + ks) < 0.45;
+        let sr = select(r * 0.85, r * 1.35, conifer);
+        let d = p - vec2f(tx, ty);
+        let d2 = dot(d, d);
+        if (d2 <= sr * sr && d2 < bestD2) {
+          bestD2 = d2;
+          hit = true;
+          best = weightedPalette(6, waterHash(ix, iy, 7u + ks));
+        }
+      }
+    }
+  }
+  return vec4f(best, select(0.0, 1.0, hit));
+}
+
 fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
   // Noise strength: 100% under 200 m, 0% beyond 2 km (bright colour).
   let strength = clamp((2000.0 - dist) / 1800.0, 0.0, 1.0);
   let t = mix(1.0, colourPick(p, biome), strength);
-  return weightedPalette(biome, t);
+  var col = weightedPalette(biome, t);
+  // Forest floor always mixes with tree canopy colours at the same
+  // planting frequency/positions (the distant texture matches the trees).
+  if (biome == 3) {
+    let canopy = forestCanopyColour(p);
+    col = mix(col, canopy.xyz, canopy.w);
+  }
+  return col;
 }
 
 // the roads and the runway (ground.ts, sampled from tarmac.jpg)
@@ -685,8 +732,10 @@ fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
   var land = biomeColour(p, 0, distance) * wGrass
            + biomeColour(p, 1, distance) * wDry
            + biomeColour(p, 2, distance) * wRocky
-           + biomeColour(p, 3, distance) * wForest
            + biomeColour(p, 5, distance) * wBog;
+  if (wForest > 0.0001) {
+    land += biomeColour(p, 3, distance) * wForest;
+  }
   // Terrain colour bands up to 1 km; beyond 4 km a single colour which
   // is the blend of all biome colours; interpolate between.
   let landWeight = wGrass + wDry + wRocky + wForest + wBog;
