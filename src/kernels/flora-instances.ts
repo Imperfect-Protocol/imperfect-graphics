@@ -167,13 +167,12 @@ fn treeVs(@location(0) p : vec3f,
 @fragment
 fn treeFs(v : TreeVOut) -> @location(0) vec4f {
   let t = distance(v.world, frame.camPos.xyz);
-  // the canopy: #040500 .. #101703 picked by hash + noise
+  // the canopy: tree.jpg sampled palette (palette index 6)
   let n = textureSample(noiseTex, noiseSamp, v.world.xy / 512.0);
   let pick = clamp(0.5 * v.shade + 0.5 * n.x, 0.0, 1.0);
   let strength = clamp((2000.0 - t) / 1800.0, 0.0, 1.0);
   let shade = mix(1.0, pick, strength);
-  var col = mix(vec3f(4.0, 5.0, 0.0) / 255.0,
-                vec3f(16.0, 23.0, 3.0) / 255.0, shade);
+  var col = weightedPalette(6, shade);
   // the one sun's lambert, flat-shaded per cone facet
   let ndl = max(0.0, dot(normalize(v.normal), frame.sunDir.xyz));
   col *= 0.55 + 0.45 * ndl;

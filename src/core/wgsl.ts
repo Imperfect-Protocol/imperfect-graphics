@@ -312,15 +312,75 @@ const CELL         : f32 = 12.0;
 const SHADE_AMBIENT: f32 = 0.78;
 const SHADE_SUN    : f32 = 0.22;
 
-// the biome palettes (ground.ts PAIRS): [dark, bright] per biome
-const PALETTES = array<vec3f, 12>(
-  vec3f(32.0, 43.0, 0.0), vec3f(135.0, 145.0, 0.0),   // Grass #202b00..#879100
-  vec3f(38.0, 35.0, 9.0), vec3f(110.0, 78.0, 25.0),    // Mud #262309..#6e4e19
-  vec3f(80.0, 73.0, 35.0), vec3f(158.0, 136.0, 100.0), // Rock #504923..#9e8864
-  vec3f(4.0, 5.0, 0.0), vec3f(16.0, 23.0, 3.0),        // Forest/Trees #040500..#101703
-  vec3f(30.0, 62.0, 92.0), vec3f(42.0, 84.0, 122.0),   // Water
-  vec3f(15.0, 29.0, 20.0), vec3f(36.0, 68.0, 72.0),    // Bog (wet moss/blue)
+// Sampled reference-texture palettes (ground.ts TEXTURE_PALETTES +
+// TREE_PALETTE): 5 weighted stops per palette, vec4(rgb, frequency).
+// Order: Grass, Dry, Rocky/gravel, Forest, Water, Bog, Tree.
+const PALETTE_STOPS = array<vec4f, 35>(
+  // grass.jpg 9.9/21.3/46.2/17.8/4.8%
+  vec4f(49.0, 50.0, 3.0, 0.099),
+  vec4f(74.0, 64.0, 12.0, 0.213),
+  vec4f(100.0, 86.0, 22.0, 0.462),
+  vec4f(137.0, 111.0, 56.0, 0.178),
+  vec4f(167.0, 149.0, 108.0, 0.048),
+  // Dry/mud pair ramp
+  vec4f(38.0, 35.0, 9.0, 0.2),
+  vec4f(56.0, 46.0, 13.0, 0.2),
+  vec4f(74.0, 57.0, 17.0, 0.2),
+  vec4f(92.0, 67.0, 21.0, 0.2),
+  vec4f(110.0, 78.0, 25.0, 0.2),
+  // gravel.jpg 5.9/15.9/46.1/29.7/2.4%
+  vec4f(40.0, 34.0, 17.0, 0.059),
+  vec4f(71.0, 58.0, 35.0, 0.159),
+  vec4f(92.0, 79.0, 52.0, 0.461),
+  vec4f(110.0, 99.0, 73.0, 0.297),
+  vec4f(138.0, 127.0, 100.0, 0.024),
+  // forest.jpg 21.7/35.8/32.1/2.7/7.7%
+  vec4f(42.0, 27.0, 8.0, 0.217),
+  vec4f(85.0, 52.0, 15.0, 0.358),
+  vec4f(103.0, 77.0, 19.0, 0.321),
+  vec4f(114.0, 92.0, 63.0, 0.027),
+  vec4f(140.0, 94.0, 41.0, 0.077),
+  // Water pair ramp
+  vec4f(30.0, 62.0, 92.0, 0.2),
+  vec4f(33.0, 67.5, 99.5, 0.2),
+  vec4f(36.0, 73.0, 107.0, 0.2),
+  vec4f(39.0, 78.5, 114.5, 0.2),
+  vec4f(42.0, 84.0, 122.0, 0.2),
+  // bog.jpg 55.0/31.5/9.2/3.5/0.8%
+  vec4f(35.0, 24.0, 12.0, 0.550),
+  vec4f(73.0, 53.0, 31.0, 0.315),
+  vec4f(88.0, 75.0, 38.0, 0.092),
+  vec4f(101.0, 85.0, 60.0, 0.035),
+  vec4f(142.0, 111.0, 84.0, 0.008),
+  // tree.jpg 43.6/17.1/17.1/18.5/3.7%
+  vec4f(41.0, 37.0, 15.0, 0.436),
+  vec4f(58.0, 72.0, 16.0, 0.171),
+  vec4f(71.0, 57.0, 23.0, 0.171),
+  vec4f(82.0, 87.0, 20.0, 0.185),
+  vec4f(121.0, 135.0, 29.0, 0.037),
 );
+
+// Weighted palette sample: stops sit at cumulative frequency midpoints,
+// with smooth interpolation between neighbours (ground.ts samplePalette).
+fn weightedPalette(palette: i32, t: f32) -> vec3f {
+  let base = palette * 5;
+  let u = clamp(t, 0.0, 1.0);
+  var acc = 0.0;
+  var prevPos = 0.0;
+  var prevColour = PALETTE_STOPS[base].xyz;
+  for (var i = 0; i < 5; i++) {
+    let stop = PALETTE_STOPS[base + i];
+    let pos = acc + stop.w * 0.5;
+    if (i > 0 && u <= pos) {
+      let f = clamp((u - prevPos) / max(pos - prevPos, 1e-6), 0.0, 1.0);
+      return mix(prevColour, stop.xyz, f) / 255.0;
+    }
+    prevPos = pos;
+    prevColour = stop.xyz;
+    acc += stop.w;
+  }
+  return prevColour / 255.0;
+}
 
 // Noise pick in [0, 1] for the biome colour range.
 fn colourPick(p: vec2f, biome: i32) -> f32 {
@@ -333,31 +393,16 @@ fn colourPick(p: vec2f, biome: i32) -> f32 {
   return clamp((m - 0.2) / 0.6, 0.0, 1.0);
 }
 
-const GRASS_STOPS = array<vec3f, 4>(
-  vec3f(32.0, 43.0, 0.0),    // #202b00
-  vec3f(64.0, 83.0, 0.0),    // #405300
-  vec3f(91.0, 73.0, 0.0),    // #5b4900
-  vec3f(135.0, 145.0, 0.0),  // #879100
-);
-
 fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
   // Noise strength: 100% under 200 m, 0% beyond 2 km (bright colour).
   let strength = clamp((2000.0 - dist) / 1800.0, 0.0, 1.0);
   let t = mix(1.0, colourPick(p, biome), strength);
-  if (biome == 0) {
-    let x = clamp(t, 0.0, 1.0) * 3.0;
-    let i = min(i32(floor(x)), 2);
-    let f = x - f32(i);
-    return mix(GRASS_STOPS[i], GRASS_STOPS[i + 1], f) / 255.0;
-  }
-  let lo = PALETTES[biome * 2] / 255.0;
-  let hi = PALETTES[biome * 2 + 1] / 255.0;
-  return mix(lo, hi, t);
+  return weightedPalette(biome, t);
 }
 
-// the roads and the runway (ground.ts)
-const ROAD_COLOUR = vec3f(74.0, 78.0, 84.0) / 255.0;
-const ROAD_PATCH  = vec3f(78.0, 82.0, 88.0) / 255.0;
+// the roads and the runway (ground.ts, sampled from tarmac.jpg)
+const ROAD_COLOUR = vec3f(71.0, 56.0, 47.0) / 255.0;
+const ROAD_PATCH  = vec3f(83.0, 69.0, 58.0) / 255.0;
 const ROAD_DASH   = vec3f(200.0, 205.0, 214.0) / 255.0;
 const ROAD_SPACING: f32 = 4096.0;
 const ROAD_LINE   : f32 = 2560.0;
@@ -477,8 +522,9 @@ struct LevelPair { dark: vec3f, bright: vec3f, mean: vec3f, cell: f32 };
 // one level's palette: the biome's pair brightened by the level's gain
 fn levelPair(level: i32, biome: i32) -> LevelPair {
   let gain = pow(MIP_BRIGHTEN, f32(level));
-  let d = min(PALETTES[biome * 2] * gain, vec3f(255.0)) / 255.0;
-  let b = min(PALETTES[biome * 2 + 1] * gain, vec3f(255.0)) / 255.0;
+  let base = biome * 5;
+  let d = min(PALETTE_STOPS[base].xyz * gain, vec3f(255.0)) / 255.0;
+  let b = min(PALETTE_STOPS[base + 4].xyz * gain, vec3f(255.0)) / 255.0;
   return LevelPair(d, b, (d + b) * 0.5, CELL * pow(2.0, f32(level)));
 }
 
@@ -541,7 +587,7 @@ fn runwayShade(x: f32, y: f32, distance: f32) -> vec3f {
   var paint = (2000.0 - distance) / 1000.0;
   paint = select(paint, 0.0, distance >= 2000.0);
   paint = select(paint, 1.0, distance <= 1000.0);
-  let base = select(vec3f(96.0, 104.0, 114.0), vec3f(77.0, 85.0, 95.0),
+  let base = select(vec3f(96.0, 83.0, 73.0), vec3f(71.0, 56.0, 47.0),
                     (i32(floor(along / 110.0)) & 1) == 0);
   var colour = base;
   if (along <= 24.0) {
