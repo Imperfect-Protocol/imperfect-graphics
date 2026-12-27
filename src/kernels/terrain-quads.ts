@@ -385,7 +385,7 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // haze: the ground melts to full fog BEFORE the far field's edge,
   // so the world dissolves into the sky with no visible rim
   if (frame.features.x > 0.5) {
-    let mixF = clamp((tRange - ${FAR_HALF.toFixed(1)} * 0.55)
+    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     // Haze is the mood's own fog over both land and water, so distant
     // water dissolves into the horizon exactly like the terrain.
