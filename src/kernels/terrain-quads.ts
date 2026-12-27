@@ -247,8 +247,29 @@ fn terrainVs(@location(0) corner : vec3f,
     out.depth = 0.0;
     return out;
   }
-  let wx = inst.x + corner.x * inst.z;
-  let wy = inst.y + corner.y * inst.z;
+  var wx = inst.x + corner.x * inst.z;
+  var wy = inst.y + corner.y * inst.z;
+  // Near field: add a 2-pixel skirt outside its boundary (world size
+  // computed from the focal length at the boundary distance) so the near
+  // mesh overlaps the far mesh by ~2 px instead of meeting on an edge.
+  if (inst.z < 100.0) {
+    let nearHalf = ${NEAR_HALF.toFixed(1)};
+    let nearCell = ${NEAR_CELL.toFixed(1)};
+    let nx = floor(frame.camPos.x / nearCell) * nearCell;
+    let ny = floor(frame.camPos.y / nearCell) * nearCell;
+    let overlap = 2.0 * nearHalf / max(frame.right.w, 1.0);
+    let eps = 0.01;
+    if (wx <= nx - nearHalf + eps) {
+      wx -= overlap;
+    } else if (wx >= nx + nearHalf - eps) {
+      wx += overlap;
+    }
+    if (wy <= ny - nearHalf + eps) {
+      wy -= overlap;
+    } else if (wy >= ny + nearHalf - eps) {
+      wy += overlap;
+    }
+  }
   var h = heightAt(vec2f(wx, wy));
   // Near-field edge weld: blend the near mesh's height toward the far
   // mesh height over the last far-cell band, so the two LOD levels meet
@@ -264,6 +285,7 @@ fn terrainVs(@location(0) corner : vec3f,
     if (t > 0.0) {
       h = mix(h, farMeshHeightAt(vec2f(wx, wy)), t);
     }
+    h += 0.02;                                // near wins the 2 px overlap
   }
   out.world = vec3f(wx, wy, h);
   let clip = paneProject(out.world);
