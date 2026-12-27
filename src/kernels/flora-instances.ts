@@ -102,30 +102,40 @@ fn floraGen(@builtin(global_invocation_id) gid : vec3u) {
       hash01v(lx, ly, 47));
     return;
   }
-  if (hash01v(lx, ly, 1) >= TREE_DENSITY[biome]) {
-    return;
+  let forest = biome == 3u;
+  let tries = select(1u, 3u, forest);
+  for (var k = 0u; k < tries; k++) {
+    let salt = 1 + k * 16u;
+    if (hash01v(lx, ly, i32(salt)) >= TREE_DENSITY[biome]) {
+      continue;
+    }
+    let fx = 0.15 + 0.7 * hash01v(lx, ly, i32(2u + k * 16u));
+    let fy = 0.15 + 0.7 * hash01v(lx, ly, i32(3u + k * 16u));
+    var x = (f32(lx) + fx) * consts.lattice;
+    if (forest) {
+      x = (f32(lx) + (f32(k) + fx) / 3.0) * consts.lattice;
+    }
+    let y = (f32(ly) + fy) * consts.lattice;
+    if (x < x0 || x > x1 || y < y0 || y > y1 || excluded(x, y)) {
+      continue;
+    }
+    if (biomeAt(vec2f(x, y)) == 4u) {
+      continue;                            // never a tree in the water
+    }
+    let slot = atomicAdd(&treeCount, 1u);
+    if (slot >= TREE_MAX) {
+      return;                              // the region overflowed
+    }
+    let conifer = hash01v(lx, ly, i32(6u + k * 16u)) < 0.45;
+    trees[slot] = Tree(
+      x, y,
+      heightAt(vec2f(x, y)),
+      7.0 + 4.0 * hash01v(lx, ly, i32(4u + k * 16u)),
+      3.0 + 1.5 * hash01v(lx, ly, i32(5u + k * 16u)),
+      hash01v(lx, ly, i32(7u + k * 16u)),
+      select(0.0, 1.0, conifer),
+      0.0);
   }
-  let x = (f32(lx) + 0.15 + 0.7 * hash01v(lx, ly, 2)) * consts.lattice;
-  let y = (f32(ly) + 0.15 + 0.7 * hash01v(lx, ly, 3)) * consts.lattice;
-  if (x < x0 || x > x1 || y < y0 || y > y1 || excluded(x, y)) {
-    return;
-  }
-  if (biomeAt(vec2f(x, y)) == 4u) {
-    return;                                // never a tree in the water
-  }
-  let slot = atomicAdd(&treeCount, 1u);
-  if (slot >= TREE_MAX) {
-    return;                                // the region overflowed
-  }
-  let conifer = hash01v(lx, ly, 6) < 0.45;
-  trees[slot] = Tree(
-    x, y,
-    heightAt(vec2f(x, y)),
-    7.0 + 4.0 * hash01v(lx, ly, 4),
-    3.0 + 1.5 * hash01v(lx, ly, 5),
-    hash01v(lx, ly, 7),
-    select(0.0, 1.0, conifer),
-    0.0);
 }
 `;
 
