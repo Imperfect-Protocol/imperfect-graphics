@@ -76,8 +76,13 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   if (ix >= consts.cols || iy >= consts.cols) {
     return;
   }
-  let ox = floor(frame.camPos.x / consts.cell) * consts.cell;
-  let oy = floor(frame.camPos.y / consts.cell) * consts.cell;
+  let nx = floor(frame.camPos.x / consts.nearCell) * consts.nearCell;
+  let ny = floor(frame.camPos.y / consts.nearCell) * consts.nearCell;
+  // The far grid is anchored to the near field's left/bottom edge so its
+  // cell boundaries align exactly with the near-field boundary (no
+  // straddling far cells, no LOD seam).
+  let ox = select(nx, nx - consts.nearHalf, consts.nearHalf > 0.0);
+  let oy = select(ny, ny - consts.nearHalf, consts.nearHalf > 0.0);
   let wx = ox + (f32(ix) - consts.half) * consts.cell;
   let wy = oy + (f32(iy) - consts.half) * consts.cell;
   let index = u32(iy) * u32(consts.cols) + u32(ix);
@@ -87,8 +92,6 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   // slots so the index pass never re-renders a stale quad from an old
   // camera grid.
   if (consts.nearHalf > 0.0) {
-    let nx = floor(frame.camPos.x / consts.nearCell) * consts.nearCell;
-    let ny = floor(frame.camPos.y / consts.nearCell) * consts.nearCell;
     if (wx >= nx - consts.nearHalf && wx + consts.cell <= nx + consts.nearHalf
         && wy >= ny - consts.nearHalf && wy + consts.cell <= ny + consts.nearHalf) {
       quads[index] = Quad(0.0, 0.0, 0.0, 0.0);
@@ -205,11 +208,18 @@ fn shadowVisibility(p : vec2f) -> f32 {
 }
 
 // The far field's coarse mesh height at p (matches the far quads'
-// 160 m triangulation exactly: diagonal (0,0)-(1,1)).
+// 160 m triangulation exactly: diagonal (0,0)-(1,1), anchored to the
+// near field boundary so the near/far edges coincide).
 fn farMeshHeightAt(p : vec2f) -> f32 {
   let cell = ${FAR_CELL.toFixed(1)};
-  let x0 = floor(p.x / cell) * cell;
-  let y0 = floor(p.y / cell) * cell;
+  let nearHalf = ${NEAR_HALF.toFixed(1)};
+  let nearCell = ${NEAR_CELL.toFixed(1)};
+  let nx = floor(frame.camPos.x / nearCell) * nearCell;
+  let ny = floor(frame.camPos.y / nearCell) * nearCell;
+  let fx0 = nx - nearHalf;
+  let fy0 = ny - nearHalf;
+  let x0 = fx0 + floor((p.x - fx0) / cell) * cell;
+  let y0 = fy0 + floor((p.y - fy0) / cell) * cell;
   let fx = (p.x - x0) / cell;
   let fy = (p.y - y0) / cell;
   let h00 = heightAt(vec2f(x0, y0));
@@ -254,7 +264,6 @@ fn terrainVs(@location(0) corner : vec3f,
     if (t > 0.0) {
       h = mix(h, farMeshHeightAt(vec2f(wx, wy)), t);
     }
-    h += 0.02;                                // near wins the depth test
   }
   out.world = vec3f(wx, wy, h);
   let clip = paneProject(out.world);
