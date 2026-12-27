@@ -1,6 +1,6 @@
 /**
  * The unit quad — the pipeline's workhorse geometry: the terrain's
- * cell (one quad = one checker cell region, instanced by the million
+ * cell (one quad = one terrain cell region, instanced by the million
  * by the terrain kernel) and, untextured, the sky's fullscreen
  * triangle companion. Corners span (0,0)..(1,1) with matching UVs;
  * the terrain vertex shader places and displaces them per instance.

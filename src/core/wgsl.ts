@@ -2,9 +2,8 @@
  * The shared WGSL common — the world's LAWS in shader form, shared by
  * every kernel and draw shader in the pipeline. Each function is a
  * deliberate mirror of its CPU twin (land.ts / ground.ts): hash01,
- * heightAt (hermite), the checker law (the manual mip pyramid as TWO
- * analytic evaluations + bracket blend), the biome palettes, the
- * roads and runway paint, the relief factor, the haze law. Where the
+ * heightAt (hermite), the biome palettes, the roads and runway paint,
+ * the relief factor, the render-range scaling and the haze law. Where the
  * CPU reads a texture and the GPU reads a texture, the math in
  * between is IDENTICAL — the parity probes (plan §7) can diff against
  * the CPU reference exactly.
@@ -14,7 +13,7 @@ export const WGSL_COMMON = /* wgsl */ `
 // --- the per-frame uniform: every kernel and shader reads this ------
 struct Frame {
   viewProj : mat4x4f,   // camera position + orientation -> clip
-  camPos   : vec4f,     // xyz, w = the checker's eye LEVEL (the altitude law)
+  camPos   : vec4f,     // xyz, w = eye LEVEL (shadow-field altitude)
   right    : vec4f,     // xyz, w = focal length, framebuffer px
   up       : vec4f,     // xyz, w = framebuffer width, px
   fwd      : vec4f,     // xyz, w = framebuffer height, px
@@ -24,7 +23,7 @@ struct Frame {
   zenith   : vec4f,     // the sky zenith rgb, w = the disc's angular size
   fog      : vec4f,     // the horizon fog rgb, w = the sun's brightness
   sunTint  : vec4f,     // the sun's tint rgb, w = the ambient light scale
-  extras   : vec4f,     // x = checker, y = iris exposure, z = crash-floor gate
+  extras   : vec4f,     // x = render range scale, y = iris exposure, z = crash-floor gate
   grade    : vec4f,     // the hour's ground grade rgb (0..255), w = strength
   glare    : vec4f,     // x = HDR glare amount, y = boost, z = saturation, w = time s
   pane     : vec4f,     // x = curved side (-1 left, 0 flat, +1 right), y = edge tan, z = span rad, w = flare visibility scale
@@ -35,6 +34,18 @@ struct Frame {
   viewCenter  : vec4f,  // x = projection centre x, y = projection centre y (fb px)
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
+
+// Render-range scale: scales every high-detail terrain, texture-detail
+// and haze distance in the world's laws (the toolbar slider).
+fn renderRangeScale() -> f32 {
+  return clamp(frame.extras.x, 0.05, 8.0);
+}
+
+// One world distance divided by the render-range scale, so the laws can
+// compare against their base (1x) thresholds.
+fn rangeDist(d : f32) -> f32 {
+  return d / renderRangeScale();
+}
 
 // the world's textures (group 0, shared by every kernel and shader):
 // the height field (r32float, textureLoad only — unfilterable), the
@@ -145,6 +156,7 @@ fn waterNormal(p: vec2f, t: f32, depthM: f32, dist: f32,
   // Exact six water wavelengths, angles and eye-distance ranges:
   // 50cm @50m 0deg, 70cm @70m 11deg, 110cm @110m 23deg,
   // 3m @300m 35deg, 5m @500m 47deg, 7m @700m 61deg.
+  let ds = rangeDist(dist);
   let d = clamp(depthM / 10.0, 0.0, 1.0);
   let dir1 = vec2f(cos(0.0 * DEG), sin(0.0 * DEG));
   let k1 = dir1 * (TAU / 0.5);
@@ -164,22 +176,22 @@ fn waterNormal(p: vec2f, t: f32, depthM: f32, dist: f32,
   let w4 = waterWave(p, k4, 7.0, t, 11.0);
   let w5 = waterWave(p, k5, 11.0, t, 13.0);
   let w6 = waterWave(p, k6, 13.0, t, 17.0);
-  let h1 = clamp((100.0 - dist) / 10.0, 0.0, 1.0)
+  let h1 = clamp((100.0 - ds) / 10.0, 0.0, 1.0)
     * clamp(1.0 - d * 1.1 / 0.5, 0.0, 1.0)
     * clamp(1.0 - footprint * 2.0 / 0.5, 0.0, 1.0);
-  let h2 = clamp((140.0 - dist) / 14.0, 0.0, 1.0)
+  let h2 = clamp((140.0 - ds) / 14.0, 0.0, 1.0)
     * clamp(1.0 - d * 1.1 / 0.7, 0.0, 1.0)
     * clamp(1.0 - footprint * 2.0 / 0.7, 0.0, 1.0);
-  let h3 = clamp((220.0 - dist) / 22.0, 0.0, 1.0)
+  let h3 = clamp((220.0 - ds) / 22.0, 0.0, 1.0)
     * clamp(1.0 - d * 1.1 / 1.1, 0.0, 1.0)
     * clamp(1.0 - footprint * 2.0 / 1.1, 0.0, 1.0);
-  let h4 = clamp((600.0 - dist) / 60.0, 0.0, 1.0)
+  let h4 = clamp((600.0 - ds) / 60.0, 0.0, 1.0)
     * 1.0
     * clamp(1.0 - footprint * 2.0 / 3.0, 0.0, 1.0);
-  let h5 = clamp((1000.0 - dist) / 100.0, 0.0, 1.0)
+  let h5 = clamp((1000.0 - ds) / 100.0, 0.0, 1.0)
     * 1.0
     * clamp(1.0 - footprint * 2.0 / 5.0, 0.0, 1.0);
-  let h6 = clamp((1400.0 - dist) / 140.0, 0.0, 1.0)
+  let h6 = clamp((1400.0 - ds) / 140.0, 0.0, 1.0)
     * 1.0
     * clamp(1.0 - footprint * 2.0 / 7.0, 0.0, 1.0);
   let dx = dir1.x * w1.y * 19.0 * h1
@@ -197,7 +209,7 @@ fn waterNormal(p: vec2f, t: f32, depthM: f32, dist: f32,
   return normalize(vec3f(-dx / 72.0, -dy / 72.0, 1.0));
 }
 
-// Infinite hash-lattice noise: no tiling, no checker. Prime-frequency
+// Infinite hash-lattice noise: no tiling. Prime-frequency
 // octaves below are evaluated at their own animated phase.
 fn waterHash(ix: i32, iy: i32, salt: u32) -> f32 {
   var h = bitcast<u32>(ix) * 374761393u
@@ -228,12 +240,13 @@ fn waterPrimeRot(p: vec2f, prime: f32) -> vec2f {
 // Irregular blotchy texture for grass and mud: same prime value-noise
 // lattice as water. Rendered up to 600 m from the aircraft, then flat.
 fn landMottle(p: vec2f, dist: f32) -> f32 {
+  let ds = rangeDist(dist);
   let q = p / 19.0;
   let w1 = waterValue(waterPrimeRot(q, 7.0) * 7.0, 821u);
   let w2 = waterValue(waterPrimeRot(q, 17.0) * 17.0, 823u);
   let w3 = waterValue(waterPrimeRot(q, 47.0) * 47.0, 827u);
   let m = (7.0 * w1 + 17.0 * w2 + 47.0 * w3) / 71.0;
-  let gate = clamp((600.0 - dist) / 19.0, 0.0, 1.0);
+  let gate = clamp((600.0 - ds) / 19.0, 0.0, 1.0);
   return mix(1.0, (7.0 / 10.0) + m * (3.0 / 5.0), gate);
 }
 
@@ -242,6 +255,7 @@ fn landMottle(p: vec2f, dist: f32) -> f32 {
 // frequency at its own angle, every coefficient a prime number.
 fn waterColour(p: vec2f, t: f32, depthM: f32, dist: f32,
                 footprint: f32) -> vec3f {
+  let ds = rangeDist(dist);
   let d = clamp(depthM / 10.0, 0.0, 1.0);
   let w1 = waterValue(waterRot(p, 0.0 * DEG) / 0.5
     + vec2f(2.0 + t / 3.0, 3.0 + t / 5.0), 719u);
@@ -255,22 +269,22 @@ fn waterColour(p: vec2f, t: f32, depthM: f32, dist: f32,
     + vec2f(11.0 + t / 13.0, 13.0 + t / 17.0), 743u);
   let w6 = waterValue(waterRot(p, 61.0 * DEG) / 7.0
     + vec2f(13.0 + t / 17.0, 17.0 + t / 19.0), 751u);
-  let h1 = clamp((100.0 - dist) / 10.0, 0.0, 1.0)
+  let h1 = clamp((100.0 - ds) / 10.0, 0.0, 1.0)
     * clamp(1.0 - d * 1.1 / 0.5, 0.0, 1.0)
     * clamp(1.0 - footprint * 2.0 / 0.5, 0.0, 1.0);
-  let h2 = clamp((140.0 - dist) / 14.0, 0.0, 1.0)
+  let h2 = clamp((140.0 - ds) / 14.0, 0.0, 1.0)
     * clamp(1.0 - d * 1.1 / 0.7, 0.0, 1.0)
     * clamp(1.0 - footprint * 2.0 / 0.7, 0.0, 1.0);
-  let h3 = clamp((220.0 - dist) / 22.0, 0.0, 1.0)
+  let h3 = clamp((220.0 - ds) / 22.0, 0.0, 1.0)
     * clamp(1.0 - d * 1.1 / 1.1, 0.0, 1.0)
     * clamp(1.0 - footprint * 2.0 / 1.1, 0.0, 1.0);
-  let h4 = clamp((600.0 - dist) / 60.0, 0.0, 1.0)
+  let h4 = clamp((600.0 - ds) / 60.0, 0.0, 1.0)
     * 1.0
     * clamp(1.0 - footprint * 2.0 / 3.0, 0.0, 1.0);
-  let h5 = clamp((1000.0 - dist) / 100.0, 0.0, 1.0)
+  let h5 = clamp((1000.0 - ds) / 100.0, 0.0, 1.0)
     * 1.0
     * clamp(1.0 - footprint * 2.0 / 5.0, 0.0, 1.0);
-  let h6 = clamp((1400.0 - dist) / 140.0, 0.0, 1.0)
+  let h6 = clamp((1400.0 - ds) / 140.0, 0.0, 1.0)
     * 1.0
     * clamp(1.0 - footprint * 2.0 / 7.0, 0.0, 1.0);
   let total = 19.0 * h1 + 17.0 * h2 + 13.0 * h3 + 11.0 * h4 + 7.0 * h5 + 5.0 * h6;
@@ -298,14 +312,6 @@ fn hdrGlare(col : vec3f) -> vec3f {
   c = c + vec3f(0.12 * g) * (vec3f(1.0) - c);
   return c;
 }
-
-// the checker law (ground.ts): cell 12 m at level 0, one level per
-// doubling of eye height above 125 ft, x1.12 brighter per level,
-// 6 levels, TWO literal evaluations blended — never a flat mean
-const MIP_LEVELS   : i32 = 6;
-const MIP_BRIGHTEN : f32 = 1.12;
-const ALT_PER_LEVEL: f32 = 125.0 * 0.3048;
-const CELL         : f32 = 12.0;
 
 // the relief factor (ground.ts SHADE_*): flat ground keeps its
 // palette exactly (factor 1.0)
@@ -395,7 +401,7 @@ fn colourPick(p: vec2f, biome: i32) -> f32 {
 
 fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
   // Noise strength: 100% under 200 m, 0% beyond 2 km (bright colour).
-  let strength = clamp((2000.0 - dist) / 1800.0, 0.0, 1.0);
+  let strength = clamp((2000.0 - rangeDist(dist)) / 1800.0, 0.0, 1.0);
   let t = mix(1.0, colourPick(p, biome), strength);
   let col = weightedPalette(biome, t);
   // Forest texture mixes the forest palette with the tree canopy palette
@@ -502,74 +508,9 @@ fn normalAt(p: vec2f) -> vec3f {
   return normalize(n);
 }
 
-// --- the checker law (ground.ts), the manual mip pyramid ------------
-// The unit square wave's triangle-wave antiderivative and the EXACT
-// box filter over a footprint w — the CPU's proven filter, in WGSL.
-fn checkerRamp(x: f32, cell: f32) -> f32 {
-  let period = 2.0 * cell;
-  let r = x - period * floor(x / period);
-  return select(period - r, r, r <= cell);
-}
-
-fn squareMean(a: f32, b: f32, cell: f32) -> f32 {
-  let w = b - a;
-  if (w < 1e-9) {
-    return 0.0;
-  }
-  return (checkerRamp(b, cell) - checkerRamp(a, cell)) / w;
-}
-
-fn checkerMip(u: f32, v: f32, w: f32, cell: f32) -> f32 {
-  let half = max(w, 1e-6) * 0.5;
-  return squareMean(u - half, u + half, cell)
-       * squareMean(v - half, v + half, cell);
-}
 `;
 
-export const WGSL_CHECKER = /* wgsl */ `
-struct LevelPair { dark: vec3f, bright: vec3f, mean: vec3f, cell: f32 };
-
-// one level's palette: the biome's pair brightened by the level's gain
-fn levelPair(level: i32, biome: i32) -> LevelPair {
-  let gain = pow(MIP_BRIGHTEN, f32(level));
-  let base = biome * 5;
-  let d = min(PALETTE_STOPS[base].xyz * gain, vec3f(255.0)) / 255.0;
-  let b = min(PALETTE_STOPS[base + 4].xyz * gain, vec3f(255.0)) / 255.0;
-  return LevelPair(d, b, (d + b) * 0.5, CELL * pow(2.0, f32(level)));
-}
-
-// the altitude law's eye level for a given eye height (ground.ts)
-fn levelOfHeight(eyeHeight: f32) -> f32 {
-  return clamp(log2(max(eyeHeight, 1e-6) / ALT_PER_LEVEL), 0.0,
-               f32(MIP_LEVELS - 1));
-}
-
-// the full checker colour: the two bracketing levels, each a LITERAL
-// evaluation (crisp squares, edge antialiasing only — never a flat
-// mean), blended by the fractional level. w = the pixel's footprint.
-fn checkerColour(u: f32, v: f32, w: f32, biome: i32, level: f32) -> vec3f {
-  let lo = min(i32(floor(level)), MIP_LEVELS - 2);
-  let frac = max(0.0, level - f32(lo));
-  let a = levelPair(lo, biome);
-  // the checker's OFF state (the toolbar toggle): each level's flat
-  // mean — the same pyramid, no phase; a conditional on the uniform
-  var ca = a.mean + (a.bright - a.mean) * 0.5;
-  if (frame.extras.x > 0.5) {
-    ca = a.mean + checkerMip(u, v, min(w, a.cell), a.cell)
-         * (a.bright - a.mean);
-  }
-  if (frac <= 0.0) {
-    return ca;
-  }
-  let b = levelPair(lo + 1, biome);
-  var cb = b.mean + (b.bright - b.mean) * 0.5;
-  if (frame.extras.x > 0.5) {
-    cb = b.mean + checkerMip(u, v, min(w, b.cell), b.cell)
-         * (b.bright - b.mean);
-  }
-  return mix(ca, cb, frac);
-}
-
+export const WGSL_GROUND = /* wgsl */ `
 // --- the roads and the runway (ground.ts), footprint-filtered ------
 fn foldDist(v: f32, spacing: f32) -> f32 {
   let d = v - spacing * floor(v / spacing);
@@ -594,9 +535,10 @@ fn intervalCoverage(a: f32, b: f32, lo: f32, hi: f32) -> f32 {
 // the runway slab's paint (ground.ts runwayShade, distance-faded)
 fn runwayShade(x: f32, y: f32, distance: f32) -> vec3f {
   let along = x - RUN_NEAR;
-  var paint = (2000.0 - distance) / 1000.0;
-  paint = select(paint, 0.0, distance >= 2000.0);
-  paint = select(paint, 1.0, distance <= 1000.0);
+  let ds = rangeDist(distance);
+  var paint = (2000.0 - ds) / 1000.0;
+  paint = select(paint, 0.0, ds >= 2000.0);
+  paint = select(paint, 1.0, ds <= 1000.0);
   let base = select(vec3f(96.0, 83.0, 73.0), vec3f(71.0, 56.0, 47.0),
                     (i32(floor(along / 110.0)) & 1) == 0);
   var colour = base;
@@ -621,53 +563,12 @@ fn runwayShade(x: f32, y: f32, distance: f32) -> vec3f {
   return colour / 255.0;
 }
 
-// the full ground colour for one fragment: checker + roads + runway,
-// all footprint-filtered — mirrors ground.ts sample() order
-fn groundColour(p: vec2f, wU: f32, wV: f32, distance: f32,
-                biome: i32, level: f32) -> vec3f {
-  var colour = checkerColour(p.x, p.y, max(wU, wV), biome, level);
-  // the roads: asphalt strips, box-filtered by coverage
-  let d = roadDistances(p);
-  let wUf = min(wU, 200.0);
-  let wVf = min(wV, 200.0);
-  let covX = intervalCoverage(p.x - wUf * 0.5, p.x + wUf * 0.5,
-                              p.x - d.x - 4.0, p.x - d.x + 4.0);
-  let covY = intervalCoverage(p.y - wVf * 0.5, p.y + wVf * 0.5,
-                              p.y - d.y - 4.0, p.y - d.y + 4.0);
-  let cov = max(covX, covY);
-  if (cov > 0.0 && biome != 4) {
-    let alongX = covX >= covY;
-    let along = select(p.x, p.y, alongX);
-    let lateral = select(abs(d.y), abs(d.x), alongX);
-    let paving = along - 40.0 * floor(along / 40.0);
-    var road = select(ROAD_PATCH, ROAD_COLOUR, paving < 20.0);
-    let phase = along - 7.0 * floor(along / 7.0);
-    if (lateral < 0.35 && phase < 3.0) {
-      var paint = (800.0 - distance) / 500.0;
-      paint = select(paint, 0.0, distance >= 800.0);
-      paint = select(paint, 1.0, distance <= 300.0);
-      road = mix(road, ROAD_DASH, paint);
-    }
-    colour = mix(colour, road, cov);
-  }
-  // the runway slab: painted over everything, soft edges by coverage
-  let covR = intervalCoverage(p.x - min(wU, 300.0) * 0.5,
-                              p.x + min(wU, 300.0) * 0.5, RUN_NEAR, RUN_FAR)
-           * intervalCoverage(p.y - min(wV, 300.0) * 0.5,
-                              p.y + min(wV, 300.0) * 0.5,
-                              -RUN_HALF, RUN_HALF);
-  if (covR > 0.0) {
-    colour = mix(colour, runwayShade(p.x, p.y, distance), covR);
-  }
-  return colour;
-}
-
 // The smooth terrain colour: sample the continuous biome weights
 // (water, dry, rocky, forest; grass = remainder), blend the palettes,
 // then paint roads/runway on top. This is the smooth colour law shared
 // by the GPU terrain shader (SyndiNERD's smoothstep transitions).
 fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
-                      level : f32, time : f32) -> vec3f {
+                      time : f32) -> vec3f {
   let sw = smoothWeightsAt(p);
   let wWater = sw.water;
   let wDry = sw.dry;
@@ -676,7 +577,6 @@ fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
   let wBog = sw.bog;
   let wGrass = max(0.0,
     1.0 - wWater - wDry - wRocky - wForest - wBog);
-  let w = max(wU, wV);
   let depthNorm = waterDepthAt(p);
   let waterDepth = depthNorm * 10.0;
   let fp = max(wU, wV);
@@ -703,7 +603,7 @@ fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
   // is the blend of all biome colours; interpolate between.
   let landWeight = wGrass + wDry + wRocky + wForest + wBog;
   let terrainAverage = vec3f(70.125, 63.25, 21.5) / 255.0;
-  let farBlend = clamp((distance - 1000.0) / 3000.0, 0.0, 1.0);
+  let farBlend = clamp((rangeDist(distance) - 1000.0) / 3000.0, 0.0, 1.0);
   land = mix(land, terrainAverage * landWeight, farBlend);
   var colour = land + waterFinal * wWater;
   // roads: asphalt strips, box-filtered, fading out into the water
@@ -723,9 +623,10 @@ fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
     var road = select(ROAD_PATCH, ROAD_COLOUR, paving < 20.0);
     let phase = along - 7.0 * floor(along / 7.0);
     if (lateral < 0.35 && phase < 3.0) {
-      var paint = (800.0 - distance) / 500.0;
-      paint = select(paint, 0.0, distance >= 800.0);
-      paint = select(paint, 1.0, distance <= 300.0);
+      let ds = rangeDist(distance);
+      var paint = (800.0 - ds) / 500.0;
+      paint = select(paint, 0.0, ds >= 800.0);
+      paint = select(paint, 1.0, ds <= 300.0);
       road = mix(road, ROAD_DASH, paint);
     }
     colour = mix(colour, road, cov);

@@ -2,7 +2,7 @@
  * TerrainQuadField — the terrain clump: ONE INFINITE GEOMETRY rendered
  * as a STREAM OF QUADS GENERATED ON THE GO (plan §3). A compute kernel
  * rewrites the quad instance buffers around the camera EVERY FRAME —
- * a near field at checker resolution, a far field at 160 m cells whose
+ * a near field at high resolution, a far field at coarse cells whose
  * interior (covered by the near field) the kernel SKIPS as a
  * conditional on the camera data. The buffer IS the terrain.
  *
@@ -10,9 +10,9 @@
  * each corner off the height texture (the shared WGSL heightAt — the
  * CPU path's exact hermite), collapses instances the index map flagged
  * invisible, and the fragment shader paints the ground's full law
- * (checker, biome, noise variation, roads, runway, relief, haze).
+ * (biome, noise variation, roads, runway, relief, haze).
  */
-import { WGSL_CHECKER, WGSL_COMMON } from "../core/wgsl";
+import { WGSL_GROUND, WGSL_COMMON } from "../core/wgsl";
 import type { GpuDevice } from "../core/gpu-device";
 import { GpuBuffer } from "../core/kernel-queue";
 import type { KernelQueue } from "../core/kernel-queue";
@@ -29,7 +29,7 @@ import type { TileIndexMap } from "./tile-index";
 // --- the field's shape (plan §3: near + far, fixed cost) -------------
 
 export const NEAR_N = 162;        // near grid slots per side (160 core + 1-cell seam ring)
-export const NEAR_CELL = 12.0;    // one checker cell at level 0, m
+export const NEAR_CELL = 12.0;    // one near-grid cell at range scale 1, m
 export const FAR_N = 128;         // far grid slots per side
 export const FAR_CELL = 192.0;   // far cells, m (16x NEAR_CELL; 5 fit NEAR_HALF)
 /** The near field's core half-extent, m — the far field's interior skip.
@@ -40,7 +40,7 @@ export const NEAR_HALF = ((NEAR_N - 2) * NEAR_CELL) / 2.0;   // 960 m
 /** The far field's half-extent — where the ground fully melts to fog. */
 export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 12288 m
 /** The terrain's shadow field: one cached corner-ray texture per
- *  checker level, regenerated only when the displayed level changes. */
+ *  altitude level, regenerated only when the displayed level changes. */
 const SHADOW_PERIOD = 8192.0;
 const SHADOW_CELL = 12.0;
 const SHADOW_LEVELS = 6;
@@ -79,15 +79,19 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   if (ix >= consts.cols || iy >= consts.cols) {
     return;
   }
-  let nx = floor(frame.camPos.x / consts.nearCell) * consts.nearCell;
-  let ny = floor(frame.camPos.y / consts.nearCell) * consts.nearCell;
+  let scale = renderRangeScale();
+  let cell = consts.cell * scale;
+  let nearHalf = consts.nearHalf * scale;
+  let nearCell = consts.nearCell * scale;
+  let nx = floor(frame.camPos.x / nearCell) * nearCell;
+  let ny = floor(frame.camPos.y / nearCell) * nearCell;
   // Both grids share the near-field centre. FAR_CELL is a multiple of
   // NEAR_CELL and NEAR_HALF is a multiple of FAR_CELL, so every far-grid
   // vertex lands on a near-grid vertex and the LOD boundary is seam-free.
   let ox = nx;
   let oy = ny;
-  let wx = ox + (f32(ix) - consts.half) * consts.cell;
-  let wy = oy + (f32(iy) - consts.half) * consts.cell;
+  let wx = ox + (f32(ix) - consts.half) * cell;
+  let wy = oy + (f32(iy) - consts.half) * cell;
   let index = u32(iy) * u32(consts.cols) + u32(ix);
   // skip only quads FULLY inside the near field's world coverage:
   // straddling quads stay (no holes); the near field is the finer
@@ -95,13 +99,13 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   // slots so the index pass never re-renders a stale quad from an old
   // camera grid.
   if (consts.nearHalf > 0.0) {
-    if (wx >= nx - consts.nearHalf && wx + consts.cell <= nx + consts.nearHalf
-        && wy >= ny - consts.nearHalf && wy + consts.cell <= ny + consts.nearHalf) {
+    if (wx >= nx - nearHalf && wx + cell <= nx + nearHalf
+        && wy >= ny - nearHalf && wy + cell <= ny + nearHalf) {
       quads[index] = Quad(0.0, 0.0, 0.0, 0.0);
       return;
     }
   }
-  quads[index] = Quad(wx, wy, consts.cell, 0.0);
+  quads[index] = Quad(wx, wy, cell, 0.0);
 }
 `;
 
@@ -214,8 +218,9 @@ fn shadowVisibility(p : vec2f) -> f32 {
 // 192 m triangulation exactly: diagonal (0,0)-(1,1), on the same
 // near-centred lattice so far vertices coincide with near vertices).
 fn farMeshHeightAt(p : vec2f) -> f32 {
-  let cell = ${FAR_CELL.toFixed(1)};
-  let nearCell = ${NEAR_CELL.toFixed(1)};
+  let scale = renderRangeScale();
+  let cell = ${FAR_CELL.toFixed(1)} * scale;
+  let nearCell = ${NEAR_CELL.toFixed(1)} * scale;
   let nx = floor(frame.camPos.x / nearCell) * nearCell;
   let ny = floor(frame.camPos.y / nearCell) * nearCell;
   let x0 = nx + floor((p.x - nx) / cell) * cell;
@@ -256,9 +261,10 @@ fn terrainVs(@location(0) corner : vec3f,
   // vertex when the near edge is subdivided 2:1). The remaining near edge
   // band blends toward the far surface so the LODs meet without cracks.
   if (inst.z < 100.0) {
-    let nearHalf = ${NEAR_HALF.toFixed(1)};
-    let nearCell = ${NEAR_CELL.toFixed(1)};
-    let farCell = ${FAR_CELL.toFixed(1)};
+    let scale = renderRangeScale();
+    let nearHalf = ${NEAR_HALF.toFixed(1)} * scale;
+    let nearCell = ${NEAR_CELL.toFixed(1)} * scale;
+    let farCell = ${FAR_CELL.toFixed(1)} * scale;
     let nx = floor(frame.camPos.x / nearCell) * nearCell;
     let ny = floor(frame.camPos.y / nearCell) * nearCell;
     let left = nx - nearHalf;
@@ -320,8 +326,7 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // derivative) drives every box filter below — the exact CPU filter
   let wU = max(fwidth(p.x), 1e-4);
   let wV = max(fwidth(p.y), 1e-4);
-  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w,
-                               frame.glare.w);
+  var col = smoothGroundColour(p.xy, wU, wV, t, frame.glare.w);
   let waterMix = smoothWeightsAt(p.xy).water;
   // VARIATION from the noise texture: the land mottles, the water
   // shimmers — blended by the smooth water weight
@@ -340,7 +345,8 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
     col *= mix(0.38, 1.0, sh);
   }
   // WATER: procedural wavy normal shading + sun specular + sky sheen
-  let waterDetail = waterMix * clamp((1400.0 - t) / 140.0, 0.0, 1.0);
+  let tRange = rangeDist(t);
+  let waterDetail = waterMix * clamp((1400.0 - tRange) / 140.0, 0.0, 1.0);
   if (waterMix > 0.001) {
     let sun = normalize(frame.sunDir.xyz);
     let waterDepthM = waterDepthAt(p.xy) * 10.0;
@@ -369,7 +375,7 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
       * clamp((lace - 3.0 / 5.0) * 5.0, 0.0, 1.0) * waterDetail;
     col += vec3f(233.0, 241.0, 251.0) / 255.0 * foam * (1.0 / 3.0);
   }
-  // the mood's ambient: the whole composed ground (checker, roads,
+  // the mood's ambient: the whole composed ground (roads,
   // runway, relief) dims with the hour — before the haze, which
   // always melts toward the mood's own fog
   col *= frame.sunTint.w;
@@ -379,7 +385,7 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // haze: the ground melts to full fog BEFORE the far field's edge,
   // so the world dissolves into the sky with no visible rim
   if (frame.features.x > 0.5) {
-    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
+    let mixF = clamp((tRange - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     // Haze is the mood's own fog over both land and water, so distant
     // water dissolves into the horizon exactly like the terrain.
@@ -512,7 +518,7 @@ export class TerrainClump extends RenderClump {
       }),
       vertex: {
         module: dev.createShaderModule({
-          code: WGSL_COMMON + WGSL_CHECKER + DRAW_WGSL,
+          code: WGSL_COMMON + WGSL_GROUND + DRAW_WGSL,
         }),
         entryPoint: "terrainVs",
         buffers: [
@@ -526,7 +532,7 @@ export class TerrainClump extends RenderClump {
       },
       fragment: {
         module: dev.createShaderModule({
-          code: WGSL_COMMON + WGSL_CHECKER + DRAW_WGSL,
+          code: WGSL_COMMON + WGSL_GROUND + DRAW_WGSL,
         }),
         entryPoint: "terrainFs",
         targets: [{ format: canvasFormat }],

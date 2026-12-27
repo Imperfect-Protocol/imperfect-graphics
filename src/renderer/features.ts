@@ -13,8 +13,6 @@ export interface RenderFeatures {
   haze: boolean;
   /** Hill shadows via the corner-ray field (off; plan phase 3). */
   sunShadows: boolean;
-  /** The biome checkerboard pattern — ON: it is the ground's law. */
-  checker: boolean;
 }
 
 export const DEFAULT_FEATURES: RenderFeatures = {
@@ -22,5 +20,4 @@ export const DEFAULT_FEATURES: RenderFeatures = {
   glare: true,
   haze: true,
   sunShadows: false,
-  checker: false,
 };

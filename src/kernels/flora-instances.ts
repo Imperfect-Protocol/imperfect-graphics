@@ -14,7 +14,7 @@
 import type { GpuDevice } from "../core/gpu-device";
 import { GpuBuffer } from "../core/kernel-queue";
 import type { KernelQueue } from "../core/kernel-queue";
-import { WGSL_CHECKER, WGSL_COMMON } from "../core/wgsl";
+import { WGSL_GROUND, WGSL_COMMON } from "../core/wgsl";
 import { ConeGeometry } from "../geometries/cone";
 import { BoulderGeometry } from "../geometries/boulder";
 import { RenderClump } from "../scene/scene";
@@ -178,7 +178,8 @@ fn treeFs(v : TreeVOut) -> @location(0) vec4f {
   // the canopy: tree.jpg sampled palette (palette index 6)
   let n = textureSample(noiseTex, noiseSamp, v.world.xy / 512.0);
   let pick = clamp(0.5 * v.shade + 0.5 * n.x, 0.0, 1.0);
-  let strength = clamp((2000.0 - t) / 1800.0, 0.0, 1.0);
+  let tRange = rangeDist(t);
+  let strength = clamp((2000.0 - tRange) / 1800.0, 0.0, 1.0);
   let shade = mix(1.0, pick, strength);
   var col = weightedPalette(6, shade);
   // the one sun's lambert, flat-shaded per cone facet
@@ -190,7 +191,7 @@ fn treeFs(v : TreeVOut) -> @location(0) vec4f {
   col *= gradeFilter(frame.grade.w);
   // the same haze law as the terrain: the forest melts with its ground
   if (frame.features.x > 0.5) {
-    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
+    let mixF = clamp((rangeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     col = mix(col, frame.fog.xyz / 255.0, mixF);
   }
@@ -254,7 +255,7 @@ fn boulderFs(v : BoulderVOut) -> @location(0) vec4f {
   col *= frame.sunTint.w;
   col *= gradeFilter(frame.grade.w);
   if (frame.features.x > 0.5) {
-    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
+    let mixF = clamp((rangeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     col = mix(col, frame.fog.xyz / 255.0, mixF);
   }
@@ -314,7 +315,7 @@ export class FloraClump extends RenderClump {
       }),
       compute: {
         module: dev.createShaderModule({
-          code: WGSL_COMMON + WGSL_CHECKER + GEN_WGSL,
+          code: WGSL_COMMON + WGSL_GROUND + GEN_WGSL,
         }),
         entryPoint: "floraGen",
       },

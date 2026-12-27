@@ -36,9 +36,9 @@ import {
 } from "./time-of-day";
 import { CRASH_FLOOR_EYE_M, type WorldRenderer } from "./world-renderer";
 
-/** The checker law's altitude rung (ground.ts's private twin). */
-const ALT_PER_LEVEL = 125.0 * 0.3048;
-const MIP_LEVELS = 6;
+/** The altitude rung for the shadow field's level selection. */
+const SHADOW_ALT_PER_LEVEL = 125.0 * 0.3048;
+const SHADOW_LEVELS = 6;
 /** The CPU path's draw distance — kept as the uniform's K. */
 const K = 24000.0;
 /** The off-screen HDR render target format. */
@@ -184,6 +184,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private exposure = 1.0;
   private glare = 0.0;
   private brightness = 1.0;
+  private renderRange = 1.0;
   private flareMode = 2;
   private flareAlign = -1.0;
   private flareScale = 1.0;
@@ -390,6 +391,11 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.brightness = Math.max(0.01, Math.min(10.0, level));
   }
 
+  setRenderRange(scale: number): void {
+    this.renderRange = Math.max(0.1, Math.min(4.0,
+      Number.isFinite(scale) ? scale : 1.0));
+  }
+
   setFlare(mode: number): void {
     this.flareMode = Math.max(0, Math.min(2, Math.round(mode)));
   }
@@ -432,16 +438,16 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.scene.camera.adopt(
       { ...cam, f: focalFb, cx: cxFb, cy: cyFb,
         W: this.fbW, H: this.fbH }, focalFb);
-    // the altitude law: the checker's level from the eye height
-    const eyeLevel = Math.max(0.0, Math.min(MIP_LEVELS - 1.0,
-      Math.log2(Math.max(eyeHeight, 1e-6) / ALT_PER_LEVEL)));
+    // the shadow field's altitude level from the eye height
+    const eyeLevel = Math.max(0.0, Math.min(SHADOW_LEVELS - 1.0,
+      Math.log2(Math.max(eyeHeight, 1e-6) / SHADOW_ALT_PER_LEVEL)));
     const pos = this.scene.camera.position;
     this.record.viewProj = this.scene.camera.viewProj;
     this.record.setCamPos([pos[0], pos[1], pos[2]], eyeLevel);
     this.record.setRight([cam.rx, cam.ry, cam.rz], focalFb);
     this.record.setUp([cam.ux, cam.uy, cam.uz], this.fbW);
     this.record.setFwd([cam.fx, cam.fy, cam.fz], this.fbH);
-    this.record.setParams(K, Math.ceil(this.fbW / TILE_PX),
+    this.record.setParams(K * this.renderRange, Math.ceil(this.fbW / TILE_PX),
                           Math.ceil(this.fbH / TILE_PX), TILE_PX);
     this.record.setSunDir(this.mood.sunDir);
     this.terrain.setShadow(eyeLevel, this.mood.sunDir,
@@ -454,7 +460,7 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setZenith(this.mood.zenith, this.mood.discSize);
     this.record.setFog(this.mood.fog, this.mood.brightness);
     this.record.setSunTint(this.mood.disc, this.mood.ambient);
-    this.record.setExtras(this.features.checker ? 1 : 0,
+    this.record.setExtras(this.renderRange,
                           this.exposure,
                           eyeHeight < CRASH_FLOOR_EYE_M ? 1 : 0);
     this.record.setGrade(this.mood.grade, GROUND_GRADE);

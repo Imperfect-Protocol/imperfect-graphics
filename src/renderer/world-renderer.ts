@@ -25,8 +25,12 @@ export interface WorldRenderer {
   readonly featuresOf: RenderFeatures;
 
   /** Render one frame of the world through the given camera. The eye
-   *  height (the altitude law's input) picks the checker's level. */
+   *  height drives the shadow field's altitude level. */
   renderFrame(cam: ViewCamera, eyeHeight: number): void;
+
+  /** The render-range slider: scales high-detail terrain, texture-detail
+   *  and haze distances. */
+  setRenderRange(scale: number): void;
 
   /** The time-of-day dropdown: which sky mood the world wears. */
   setTimeOfDay(tod: TimeOfDay): void;

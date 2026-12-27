@@ -54,7 +54,7 @@ export class GpuBuffer {
  *  the WGSL `struct Frame` in core/wgsl.ts (std140-ish, 16-byte rows):
  *  the camera and its VP, the tile grid, the sun, the features, and
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
- *  tint+ambient, extras — the checker toggle and the iris exposure). */
+ *  tint+ambient, extras — render range, iris exposure and crash gate). */
 export class FrameRecord {
   static readonly BYTES = 368;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
@@ -66,7 +66,7 @@ export class FrameRecord {
     }
   }
 
-  /** Camera position + the checker's eye LEVEL (the altitude law). */
+  /** Camera position + the eye LEVEL (shadow-field altitude). */
   setCamPos(p: readonly [number, number, number], eyeLevel: number): void {
     const o = 16;
     this.words[o] = p[0];
@@ -155,13 +155,13 @@ export class FrameRecord {
     this.words[o + 3] = ambient;
   }
 
-  /** The extras row: x = the checker toggle, y = the iris exposure
+  /** The extras row: x = render-range scale, y = the iris exposure
    *  (the HDR adaptation — the whole world scales by it), z = the
    *  crash-floor gate (1: the camera is low — black below −15°). */
-  setExtras(checker: number, exposure: number,
+  setExtras(renderRange: number, exposure: number,
             crashFloor: number): void {
     const o = 56;
-    this.words[o] = checker;
+    this.words[o] = renderRange;
     this.words[o + 1] = exposure;
     this.words[o + 2] = crashFloor;
     this.words[o + 3] = 0;
