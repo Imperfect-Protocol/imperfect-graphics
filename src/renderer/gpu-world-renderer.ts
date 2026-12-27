@@ -184,7 +184,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private exposure = 1.0;
   private glare = 0.0;
   private brightness = 1.0;
-  private renderRange = 1.0;
+  private renderRange = 2.4;
   private flareMode = 2;
   private flareAlign = -1.0;
   private flareScale = 1.0;
