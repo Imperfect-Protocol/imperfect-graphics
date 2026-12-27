@@ -167,10 +167,6 @@ struct TerrainVOut {
   @builtin(position) pos : vec4f,
   @location(0) world : vec3f,
   @location(1) depth : f32,
-  @location(2) q0 : vec3f,
-  @location(3) q1 : vec3f,
-  @location(4) q2 : vec3f,
-  @location(5) q3 : vec3f,
 };
 @group(1) @binding(0) var<storage, read> flags : array<u32>;
 @group(2) @binding(0) var shadowTex : texture_2d<f32>;
@@ -226,26 +222,6 @@ fn farMeshHeightAt(p : vec2f) -> f32 {
   return (1.0 - fy) * h00 + (fy - fx) * h01 + fx * h11;
 }
 
-// One terrain vertex at world (wx, wy): heightAt plus the near-field
-// edge weld toward the far mesh so the two LOD levels meet seamlessly.
-fn terrainVertexWorld(wx : f32, wy : f32, cell : f32) -> vec3f {
-  var h = heightAt(vec2f(wx, wy));
-  if (cell < 100.0) {
-    let nearHalf = ${NEAR_HALF.toFixed(1)};
-    let nearCell = ${NEAR_CELL.toFixed(1)};
-    let nx = floor(frame.camPos.x / nearCell) * nearCell;
-    let ny = floor(frame.camPos.y / nearCell) * nearCell;
-    let edge = min(min(nx + nearHalf - wx, wx - (nx - nearHalf)),
-                   min(ny + nearHalf - wy, wy - (ny - nearHalf)));
-    let t = clamp(1.0 - edge / ${FAR_CELL.toFixed(1)}, 0.0, 1.0);
-    if (t > 0.0) {
-      h = mix(h, farMeshHeightAt(vec2f(wx, wy)), t);
-    }
-    h += 0.02;                                // near wins the depth test
-  }
-  return vec3f(wx, wy, h);
-}
-
 // The quad: corners from the unit geometry, placement + size from the
 // instance record, height from the shared heightAt — and the index
 // map's flag: an invisible instance collapses to a degenerate triangle
@@ -259,88 +235,48 @@ fn terrainVs(@location(0) corner : vec3f,
     out.pos = vec4f(0.0, 0.0, 0.5, 1.0);      // zero-area: clipped
     out.world = vec3f(0.0);
     out.depth = 0.0;
-    out.q0 = vec3f(0.0); out.q1 = vec3f(0.0);
-    out.q2 = vec3f(0.0); out.q3 = vec3f(0.0);
     return out;
   }
-  var world : vec3f;
-  if (abs(frame.pane.x) > 0.5) {
-    let s = inst.z;
-    let ox = inst.x;
-    let oy = inst.y;
-    let q0 = terrainVertexWorld(ox, oy, s);
-    let q1 = terrainVertexWorld(ox + s, oy, s);
-    let q2 = terrainVertexWorld(ox + s, oy + s, s);
-    let q3 = terrainVertexWorld(ox, oy + s, s);
-    out.q0 = q0; out.q1 = q1; out.q2 = q2; out.q3 = q3;
-    let right = corner.x > 0.5;
-    let top = corner.y > 0.5;
-    world = select(select(q0, q1, right), select(q3, q2, right), top);
-  } else {
-    let wx = inst.x + corner.x * inst.z;
-    let wy = inst.y + corner.y * inst.z;
-    world = terrainVertexWorld(wx, wy, inst.z);
-    out.q0 = vec3f(0.0); out.q1 = vec3f(0.0);
-    out.q2 = vec3f(0.0); out.q3 = vec3f(0.0);
+  let wx = inst.x + corner.x * inst.z;
+  let wy = inst.y + corner.y * inst.z;
+  var h = heightAt(vec2f(wx, wy));
+  // Near-field edge weld: blend the near mesh's height toward the far
+  // mesh height over the last far-cell band, so the two LOD levels meet
+  // without vertical gaps.
+  if (inst.z < 100.0) {
+    let nearHalf = ${NEAR_HALF.toFixed(1)};
+    let nearCell = ${NEAR_CELL.toFixed(1)};
+    let nx = floor(frame.camPos.x / nearCell) * nearCell;
+    let ny = floor(frame.camPos.y / nearCell) * nearCell;
+    let edge = min(min(nx + nearHalf - wx, wx - (nx - nearHalf)),
+                   min(ny + nearHalf - wy, wy - (ny - nearHalf)));
+    let t = clamp(1.0 - edge / ${FAR_CELL.toFixed(1)}, 0.0, 1.0);
+    if (t > 0.0) {
+      h = mix(h, farMeshHeightAt(vec2f(wx, wy)), t);
+    }
+    h += 0.02;                                // near wins the depth test
   }
-  out.world = world;
+  out.world = vec3f(wx, wy, h);
   let clip = paneProject(out.world);
   out.pos = clip;
   out.depth = clip.w;
   return out;
 }
 
-// Exact ray-triangle intersection (Moller-Trumbore, double-sided).
-fn rayTriangle(origin : vec3f, dir : vec3f,
-               a : vec3f, b : vec3f, c : vec3f) -> f32 {
-  let e1 = b - a;
-  let e2 = c - a;
-  let pv = cross(dir, e2);
-  let det = dot(e1, pv);
-  if (abs(det) < 1e-8) {
-    return -1.0;
-  }
-  let inv = 1.0 / det;
-  let tv = origin - a;
-  let u = dot(tv, pv) * inv;
-  if (u < 0.0 || u > 1.0) {
-    return -1.0;
-  }
-  let qv = cross(tv, e1);
-  let v = dot(dir, qv) * inv;
-  if (v < 0.0 || u + v > 1.0) {
-    return -1.0;
-  }
-  let t = dot(e2, qv) * inv;
-  return select(-1.0, t, t > 0.0);
-}
-
 @fragment
 fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // Curved side panes map screen x to azimuth (not a projective plane),
-  // so the interpolated forward depth drifts on large far-field
-  // triangles when banked. Intersect the pane ray with the quad's exact
-  // world triangles instead; flat panes keep projective v.world.
+  // so a linearly interpolated v.world drifts across a triangle and warps
+  // the runway/ground paint. Reconstruct the exact surface point from
+  // the pane ray and the fragment's interpolated forward depth (passing
+  // clip.w as a varying yields the true perspective depth). Flat panes
+  // keep the exact projective interpolation path.
   var p = v.world;
   if (abs(frame.pane.x) > 0.5) {
     let ray = paneRay(v.pos.xy);
-    let origin = frame.camPos.xyz;
-    let hit1 = rayTriangle(origin, ray, v.q0, v.q1, v.q2);
-    let hit2 = rayTriangle(origin, ray, v.q0, v.q2, v.q3);
-    var tHit = -1.0;
-    if (hit1 > 0.0) {
-      tHit = hit1;
-    }
-    if (hit2 > 0.0 && (tHit < 0.0 || hit2 < tHit)) {
-      tHit = hit2;
-    }
-    if (tHit > 0.0) {
-      p = origin + ray * tHit;
-    } else {
-      let along = dot(ray, frame.fwd.xyz);
-      if (abs(along) > 1e-5) {
-        p = origin + ray * (v.depth / along);
-      }
+    let along = dot(ray, frame.fwd.xyz);
+    if (abs(along) > 1e-5) {
+      p = frame.camPos.xyz + ray * (v.depth / along);
     }
   }
   let t = distance(p, frame.camPos.xyz);
@@ -348,10 +284,9 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // derivative) drives every box filter below — the exact CPU filter
   let wU = max(fwidth(p.x), 1e-4);
   let wV = max(fwidth(p.y), 1e-4);
-  var col = smoothGroundColour(p, wU, wV, t, frame.camPos.w,
+  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w,
                                frame.glare.w);
-  let rawWater = smoothWeightsAt(p.xy).water;
-  let waterMix = rawWater * surfaceWaterGate(p.z);
+  let waterMix = smoothWeightsAt(p.xy).water;
   // VARIATION from the noise texture: the land mottles, the water
   // shimmers — blended by the smooth water weight
   let n = textureSample(noiseTex, noiseSamp, p.xy / 512.0);
