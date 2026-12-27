@@ -447,7 +447,7 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setRight([cam.rx, cam.ry, cam.rz], focalFb);
     this.record.setUp([cam.ux, cam.uy, cam.uz], this.fbW);
     this.record.setFwd([cam.fx, cam.fy, cam.fz], this.fbH);
-    this.record.setParams(K * this.renderRange, Math.ceil(this.fbW / TILE_PX),
+    this.record.setParams(K, Math.ceil(this.fbW / TILE_PX),
                           Math.ceil(this.fbH / TILE_PX), TILE_PX);
     this.record.setSunDir(this.mood.sunDir);
     this.terrain.setShadow(eyeLevel, this.mood.sunDir,

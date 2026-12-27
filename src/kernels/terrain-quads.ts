@@ -79,19 +79,15 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   if (ix >= consts.cols || iy >= consts.cols) {
     return;
   }
-  let scale = renderRangeScale();
-  let cell = consts.cell * scale;
-  let nearHalf = consts.nearHalf * scale;
-  let nearCell = consts.nearCell * scale;
-  let nx = floor(frame.camPos.x / nearCell) * nearCell;
-  let ny = floor(frame.camPos.y / nearCell) * nearCell;
+  let nx = floor(frame.camPos.x / consts.nearCell) * consts.nearCell;
+  let ny = floor(frame.camPos.y / consts.nearCell) * consts.nearCell;
   // Both grids share the near-field centre. FAR_CELL is a multiple of
   // NEAR_CELL and NEAR_HALF is a multiple of FAR_CELL, so every far-grid
   // vertex lands on a near-grid vertex and the LOD boundary is seam-free.
   let ox = nx;
   let oy = ny;
-  let wx = ox + (f32(ix) - consts.half) * cell;
-  let wy = oy + (f32(iy) - consts.half) * cell;
+  let wx = ox + (f32(ix) - consts.half) * consts.cell;
+  let wy = oy + (f32(iy) - consts.half) * consts.cell;
   let index = u32(iy) * u32(consts.cols) + u32(ix);
   // skip only quads FULLY inside the near field's world coverage:
   // straddling quads stay (no holes); the near field is the finer
@@ -99,13 +95,13 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   // slots so the index pass never re-renders a stale quad from an old
   // camera grid.
   if (consts.nearHalf > 0.0) {
-    if (wx >= nx - nearHalf && wx + cell <= nx + nearHalf
-        && wy >= ny - nearHalf && wy + cell <= ny + nearHalf) {
+    if (wx >= nx - consts.nearHalf && wx + consts.cell <= nx + consts.nearHalf
+        && wy >= ny - consts.nearHalf && wy + consts.cell <= ny + consts.nearHalf) {
       quads[index] = Quad(0.0, 0.0, 0.0, 0.0);
       return;
     }
   }
-  quads[index] = Quad(wx, wy, cell, 0.0);
+  quads[index] = Quad(wx, wy, consts.cell, 0.0);
 }
 `;
 
@@ -218,9 +214,8 @@ fn shadowVisibility(p : vec2f) -> f32 {
 // 192 m triangulation exactly: diagonal (0,0)-(1,1), on the same
 // near-centred lattice so far vertices coincide with near vertices).
 fn farMeshHeightAt(p : vec2f) -> f32 {
-  let scale = renderRangeScale();
-  let cell = ${FAR_CELL.toFixed(1)} * scale;
-  let nearCell = ${NEAR_CELL.toFixed(1)} * scale;
+  let cell = ${FAR_CELL.toFixed(1)};
+  let nearCell = ${NEAR_CELL.toFixed(1)};
   let nx = floor(frame.camPos.x / nearCell) * nearCell;
   let ny = floor(frame.camPos.y / nearCell) * nearCell;
   let x0 = nx + floor((p.x - nx) / cell) * cell;
@@ -261,10 +256,9 @@ fn terrainVs(@location(0) corner : vec3f,
   // vertex when the near edge is subdivided 2:1). The remaining near edge
   // band blends toward the far surface so the LODs meet without cracks.
   if (inst.z < 100.0) {
-    let scale = renderRangeScale();
-    let nearHalf = ${NEAR_HALF.toFixed(1)} * scale;
-    let nearCell = ${NEAR_CELL.toFixed(1)} * scale;
-    let farCell = ${FAR_CELL.toFixed(1)} * scale;
+    let nearHalf = ${NEAR_HALF.toFixed(1)};
+    let nearCell = ${NEAR_CELL.toFixed(1)};
+    let farCell = ${FAR_CELL.toFixed(1)};
     let nx = floor(frame.camPos.x / nearCell) * nearCell;
     let ny = floor(frame.camPos.y / nearCell) * nearCell;
     let left = nx - nearHalf;
