@@ -415,6 +415,11 @@ export class GpuWorldRenderer implements WorldRenderer {
     if (!this.ready) {
       return;
     }
+    // One frame in flight at a time on the shared device: skip while the
+    // previous frame's GPU work is still running instead of queueing.
+    if (!this.gpu.claimFrame()) {
+      return;
+    }
     this.resize();
     // the camera adopts this frame's pinhole in FRAMEBUFFER units: the
     // focal scales from CSS px, and the record's W/H follow it — the VP

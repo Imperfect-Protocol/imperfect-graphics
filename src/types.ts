@@ -136,6 +136,7 @@ export interface WgpuQueue {
     copySize: { width: number; height: number; depthOrArrayLayers?: number },
   ): void;
   submit(commandBuffers: WgpuCommandBuffer[]): void;
+  onSubmittedWorkDone(): Promise<unknown>;
 }
 
 // --- buffers ----------------------------------------------------------

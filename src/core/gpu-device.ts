@@ -12,6 +12,8 @@ import {
 
 export class GpuDevice {
   private lostFlag = false;
+  private frameBusy = false;
+  private frameClaimed = false;
   private readonly lostHooks: (() => void)[] = [];
 
   private constructor(private readonly gpu: Wgpu,
@@ -51,6 +53,38 @@ export class GpuDevice {
 
   get ready(): boolean {
     return !this.lostFlag;
+  }
+
+  /** Frame backpressure: begin a new animation frame's claim window. */
+  beginFrame(): void {
+    this.frameClaimed = false;
+  }
+
+  /** May a renderer submit this frame? False while the previous frame's
+   *  GPU work is still executing (Safari's WebGPU queue can otherwise
+   *  accumulate work until the device is lost). */
+  claimFrame(): boolean {
+    if (this.frameBusy) {
+      return false;
+    }
+    this.frameClaimed = true;
+    return true;
+  }
+
+  /** Close the frame's claim window and wait for its submitted work. */
+  endFrame(): void {
+    if (!this.frameClaimed) {
+      return;
+    }
+    this.frameClaimed = false;
+    this.frameBusy = true;
+    try {
+      void this.device.queue.onSubmittedWorkDone().then(
+        () => { this.frameBusy = false; },
+        () => { this.frameBusy = false; });
+    } catch {
+      this.frameBusy = false;
+    }
   }
 
   /** The canvas format the platform prefers ("bgra8unorm" typically). */
