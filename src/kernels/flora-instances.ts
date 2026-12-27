@@ -23,11 +23,9 @@ import type {
   WgpuRenderPassEncoder, WgpuRenderPipeline,
 } from "../types";
 import { BUF, STAGE } from "../types";
-import type { TileIndexMap } from "./tile-index";
+import { TREE_MAX, type TileIndexMap } from "./tile-index";
 import { FAR_HALF } from "./terrain-quads";   // the shared haze law's extent
-
-/** Tree instance slots (the dense-forest worst case in the region). */
-export const TREE_MAX = 32768;
+export { TREE_MAX } from "./tile-index";
 /** The planting region's half-extent around the camera, m. */
 const REGION = 1536.0;
 /** The planting lattice, m (land.ts SP). */

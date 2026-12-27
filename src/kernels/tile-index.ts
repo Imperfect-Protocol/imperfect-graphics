@@ -24,7 +24,11 @@ import { BUF, STAGE } from "../types";
 export const TILE_PX = 32;
 /** Entries per tile before overflow (extras dropped — the flags, not
  *  the lists, drive the draw). */
-export const TILE_CAP = 64;
+export const TILE_CAP = 128;
+/** Tree instance capacity shared by the GPU flora generator, the index
+ *  map and the draw (must match on both sides; dense forest needs >32k
+ *  in a 3 km region). */
+export const TREE_MAX = 65536;
 /** The tile grid's fixed capacity: counters + items buffers are sized
  *  once for any sane canvas (128×64 tiles at 4096×2048 px). */
 const TILES_MAX = 8192;
@@ -202,7 +206,7 @@ const TREE_RECORD = /* wgsl */ `
 struct Tree { x: f32, y: f32, z: f32, h: f32,
               r: f32, shade: f32, kind: f32, pad: f32 };
 struct Instances { trees: array<Tree> };
-const TREE_MAX : u32 = 8192u;
+const TREE_MAX : u32 = ${TREE_MAX}u;
 `;
 
 /** The index map: one tile grid, shared by every instance set in the
