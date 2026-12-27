@@ -30,6 +30,14 @@ fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   // the mood's own colours from the uniform (0..255, normalised)
   let t = clamp(dir.z / SKY_GRAD_SIN, 0.0, 1.0);
   var col = mix(frame.fog.xyz, frame.zenith.xyz, t) / 255.0;
+  // Below the horizon the backdrop is blended mud/forest/grass earth,
+  // so any thin terrain LOD crack shows ground colour instead of sky.
+  if (dir.z < 0.0) {
+    let below = smoothstep(0.0, 0.06, -dir.z);
+    var earth = SKY_GROUND_COLOUR * frame.sunTint.w;
+    earth *= gradeFilter(frame.grade.w);
+    col = mix(col, earth, below);
+  }
   // THE CRASH FLOOR: 15° under the horizon the background is black —
   // a CRASHED camera (low, frame.extras.z) looks into darkness, never
   // into sky. A flying camera keeps the haze band here instead: the

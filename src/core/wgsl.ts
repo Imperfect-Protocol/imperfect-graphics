@@ -406,6 +406,10 @@ fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
   return col;
 }
 
+// Below-horizon sky backdrop: equal blend of mud, grass and forest
+// palette midpoints (texture-palettes.ts SKY_GROUND_COLOUR).
+const SKY_GROUND_COLOUR = vec3f(75.3935, 60.7395, 7.5251) / 255.0;
+
 // the roads and the runway (ground.ts, sampled from tarmac.jpg)
 const ROAD_COLOUR = vec3f(71.0, 56.0, 47.0) / 255.0;
 const ROAD_PATCH  = vec3f(83.0, 69.0, 58.0) / 255.0;
