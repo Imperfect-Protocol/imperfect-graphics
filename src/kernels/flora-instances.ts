@@ -191,7 +191,7 @@ fn treeFs(v : TreeVOut) -> @location(0) vec4f {
   col *= gradeFilter(frame.grade.w);
   // the same haze law as the terrain: the forest melts with its ground
   if (frame.features.x > 0.5) {
-    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
+    let mixF = clamp((hazeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     col = mix(col, frame.fog.xyz / 255.0, mixF);
   }
@@ -255,7 +255,7 @@ fn boulderFs(v : BoulderVOut) -> @location(0) vec4f {
   col *= frame.sunTint.w;
   col *= gradeFilter(frame.grade.w);
   if (frame.features.x > 0.5) {
-    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
+    let mixF = clamp((hazeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     col = mix(col, frame.fog.xyz / 255.0, mixF);
   }

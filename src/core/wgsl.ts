@@ -47,6 +47,14 @@ fn rangeDist(d : f32) -> f32 {
   return d / renderRangeScale();
 }
 
+// Haze reference: at range 2.4 the haze equals the original x1 distance;
+// below/above it scales proportionally.
+const HAZE_REFERENCE_RANGE : f32 = 2.4;
+
+fn hazeDist(d : f32) -> f32 {
+  return d * HAZE_REFERENCE_RANGE / renderRangeScale();
+}
+
 // the world's textures (group 0, shared by every kernel and shader):
 // the height field (r32float, textureLoad only — unfilterable), the
 // biome map (r8uint), and the tileable variation noise + its sampler

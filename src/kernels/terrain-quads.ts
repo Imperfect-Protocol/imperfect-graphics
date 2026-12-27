@@ -44,6 +44,11 @@ const NEAR_CELLS_PER_FAR = FAR_CELL / NEAR_CELL;        // 16
 export const NEAR_HALF = ((NEAR_N - 2) * NEAR_CELL) / 2.0;   // 960 m
 /** The far field's half-extent — where the ground fully melts to fog. */
 export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 12288 m
+/** Haze reference range and max far grid (enough to cover x4 haze). */
+const HAZE_REFERENCE_RANGE = 2.4;
+const FAR_MAX_N = 2 * (Math.ceil(
+  (FAR_HALF * (NEAR_MAX_SCALE / HAZE_REFERENCE_RANGE) * 0.95)
+  / FAR_CELL) + 1);                                      // 206
 /** The terrain's shadow field: one cached corner-ray texture per
  *  altitude level, regenerated only when the displayed level changes. */
 const SHADOW_PERIOD = 8192.0;
@@ -387,7 +392,7 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // haze: the ground melts to full fog BEFORE the far field's edge,
   // so the world dissolves into the sky with no visible rim
   if (frame.features.x > 0.5) {
-    let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
+    let mixF = clamp((hazeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     // Haze is the mood's own fog over both land and water, so distant
     // water dissolves into the horizon exactly like the terrain.
@@ -558,7 +563,7 @@ export class TerrainClump extends RenderClump {
     // columns/count shrink or grow with the render-range slider while
     // the cell size stays fixed at 12 m.
     this.near = this.fieldSlot(NEAR_MAX_N, NEAR_CELL, 0.0);
-    this.far = this.fieldSlot(FAR_N, FAR_CELL, NEAR_HALF);
+    this.far = this.fieldSlot(FAR_MAX_N, FAR_CELL, NEAR_HALF);
     this.setRenderRange(1.0);
   }
 
@@ -585,9 +590,16 @@ export class TerrainClump extends RenderClump {
     const cols = halfCells * 2 + 2;
     this.nearHalfWorld = nearHalf;
     this.writeQuadConsts(this.near, cols, NEAR_CELL, 0.0);
-    this.writeQuadConsts(this.far, FAR_N, FAR_CELL, nearHalf);
     this.writeCount(this.near, cols * cols);
-    this.writeCount(this.far, FAR_N * FAR_N);
+    // Far grid follows haze: keep the base 128 slots when haze fits, and
+    // grow (still 192 m cells) when the scaled haze needs more reach.
+    const hazeFull = FAR_HALF * (s / HAZE_REFERENCE_RANGE) * 0.95;
+    const farHalfCells = Math.min((FAR_MAX_N - 2) / 2, Math.max(
+      FAR_N / 2, Math.ceil(nearHalf / FAR_CELL),
+      Math.ceil(hazeFull / FAR_CELL) + 1));
+    const farCols = farHalfCells * 2;
+    this.writeQuadConsts(this.far, farCols, FAR_CELL, nearHalf);
+    this.writeCount(this.far, farCols * farCols);
   }
 
   private writeQuadConsts(slot: QuadSlot, n: number, cell: number,
@@ -719,7 +731,7 @@ export class TerrainClump extends RenderClump {
       }
     }
     const genWg = Math.ceil(this.near.cols / 8);
-    const genWgF = Math.ceil(FAR_N / 8);
+    const genWgF = Math.ceil(this.far.cols / 8);
     // generation, then each field's index-map pass — all queued in
     // order, flushed as one compute pass
     queue.enqueue(this.genPipeline, [this.group0, this.near.genGroup],

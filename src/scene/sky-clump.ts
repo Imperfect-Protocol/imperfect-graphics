@@ -41,7 +41,7 @@ fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
     // dissolve into the horizon fog, so the earth backdrop sits below
     // the haze band instead of above it.
     let groundDist = max(frame.camPos.z, 0.0) / max(-dir.z, 0.001);
-    let haze = clamp((groundDist - ${FAR_HALF.toFixed(1)} * 0.55)
+    let haze = clamp((hazeDist(groundDist) - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
     earth = mix(earth, frame.fog.xyz / 255.0, haze);
     col = mix(col, earth, below);
