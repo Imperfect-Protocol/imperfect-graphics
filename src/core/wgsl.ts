@@ -45,6 +45,7 @@ struct Frame {
 @group(0) @binding(4) var noiseSamp : sampler;
 @group(0) @binding(5) var smoothTex : texture_2d<f32>;
 @group(0) @binding(6) var depthTex : texture_2d<f32>;
+@group(0) @binding(7) var bogTex : texture_2d<f32>;
 
 // The windshield pane projection: front is the exact flat pinhole; side
 // panes map the eye's horizontal angle to x (vertical stays flat
@@ -312,12 +313,13 @@ const SHADE_AMBIENT: f32 = 0.78;
 const SHADE_SUN    : f32 = 0.22;
 
 // the biome palettes (ground.ts PAIRS): [dark, bright] per biome
-const PALETTES = array<vec3f, 10>(
+const PALETTES = array<vec3f, 12>(
   vec3f(32.0, 43.0, 0.0), vec3f(135.0, 145.0, 0.0),   // Grass #202b00..#879100
   vec3f(38.0, 35.0, 9.0), vec3f(110.0, 78.0, 25.0),    // Mud #262309..#6e4e19
   vec3f(80.0, 73.0, 35.0), vec3f(158.0, 136.0, 100.0), // Rock #504923..#9e8864
   vec3f(4.0, 5.0, 0.0), vec3f(16.0, 23.0, 3.0),        // Forest/Trees #040500..#101703
   vec3f(30.0, 62.0, 92.0), vec3f(42.0, 84.0, 122.0),   // Water
+  vec3f(15.0, 29.0, 20.0), vec3f(36.0, 68.0, 72.0),    // Bog (wet moss/blue)
 );
 
 // Noise pick in [0, 1] for the biome colour range.
@@ -353,35 +355,6 @@ fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
   return mix(lo, hi, t);
 }
 
-// Wet bog palette around low shorelines and shallow water: dark mossy
-// greens fading into murky blue-green/blue pools (ground.ts twin).
-const BOG_DARK = vec3f(15.0, 29.0, 20.0) / 255.0;
-const BOG_MOSS = vec3f(34.0, 58.0, 36.0) / 255.0;
-const BOG_TEAL = vec3f(20.0, 47.0, 49.0) / 255.0;
-const BOG_BLUE = vec3f(27.0, 57.0, 67.0) / 255.0;
-
-fn bogPatch(p: vec2f) -> f32 {
-  let q = p / 31.0;
-  return waterValue(waterPrimeRot(q, 7.0) * 7.0, 941u);
-}
-
-fn bogColour(p: vec2f, wetness: f32, dist: f32) -> vec3f {
-  let n1 = bogPatch(p);
-  let n2 = waterValue(waterPrimeRot(p / 19.0, 11.0) * 11.0, 947u);
-  let pick = clamp(0.55 * n1 + 0.45 * n2, 0.0, 1.0);
-  let strength = clamp((2000.0 - dist) / 1800.0, 0.0, 1.0);
-  let t = mix(0.5, pick, strength);
-  let green = mix(BOG_DARK, BOG_MOSS, t);
-  let blue = mix(BOG_TEAL, BOG_BLUE, t);
-  let blueMix = clamp(0.20 + 0.55 * wetness + (t - 0.5) * 0.5, 0.0, 1.0);
-  return mix(green, blue, blueMix);
-}
-
-fn bogLandWeight(p: vec2f, elevation: f32) -> f32 {
-  let shore = 1.0 - smoothstep(1.0, 8.0, elevation);
-  return clamp(shore * (0.55 + 0.45 * bogPatch(p)), 0.0, 1.0);
-}
-
 // Water only paints the flat water plane (z ~ 0), never the land walls
 // between the shore and the water surface. The material gate fades the
 // water out smoothly before the height-field shelf edge (where the mesh
@@ -414,24 +387,36 @@ fn hash01v(ix: i32, iy: i32, salt: i32) -> f32 {
   return f32(h) / 4294967296.0;
 }
 
-// Smooth biome weights at a world point (water, dry, rocky, forest;
-// grass is the remainder). Each weight wears an S-curve and is
+// Smooth biome weights at a world point (water, dry, rocky, forest,
+// bog; grass is the remainder). Each weight wears an S-curve and is
 // renormalized so borders curve gently across texels instead of
 // snapping or banding.
-fn smoothWeightsAt(p : vec2f) -> vec4f {
+struct SmoothWeights {
+  water : f32,
+  dry : f32,
+  rocky : f32,
+  forest : f32,
+  bog : f32,
+};
+
+fn smoothWeightsAt(p : vec2f) -> SmoothWeights {
   let raw = textureSampleLevel(smoothTex, noiseSamp, p / PERIOD, 0.0);
+  let bogRaw = textureSampleLevel(bogTex, noiseSamp, p / PERIOD, 0.0).r;
   let w = vec4f(clamp(raw.x, 0.0, 1.0), clamp(raw.y, 0.0, 1.0),
                 clamp(raw.z, 0.0, 1.0), clamp(raw.w, 0.0, 1.0));
-  let grass = max(0.0, 1.0 - w.x - w.y - w.z - w.w);
+  let bog = clamp(bogRaw, 0.0, 1.0);
+  let grass = max(0.0, 1.0 - w.x - w.y - w.z - w.w - bog);
   let pS = w * w * (vec4f(3.0) - 2.0 * w);
+  let bS = bog * bog * (3.0 - 2.0 * bog);
   let gS = grass * grass * (3.0 - 2.0 * grass);
-  let total = max(pS.x + pS.y + pS.z + pS.w + gS, 1e-6);
-  return pS / total;
+  let total = max(pS.x + pS.y + pS.z + pS.w + bS + gS, 1e-6);
+  return SmoothWeights(pS.x / total, pS.y / total, pS.z / total,
+                       pS.w / total, bS / total);
 }
 
-// Water weight at a world point (channel 0 of smoothTex, sharpened).
+// Water weight at a world point (water channel, sharpened).
 fn waterWeightAt(p : vec2f) -> f32 {
-  return smoothWeightsAt(p).x;
+  return smoothWeightsAt(p).water;
 }
 
 // Normalized water depth at a world point (0 shallow, 1 deep).
@@ -443,9 +428,11 @@ fn waterDepthAt(p : vec2f) -> f32 {
 // --- the terrain's height, hermite-interpolated (land.ts) -----------
 // Reads the height texture exactly as the CPU heightAt reads HEIGHT:
 // texel-space - 0.5, floor, smoothstep weights, 2x2 bilinear, wrapped
-// by the mask (512 is a power of two). heightChannelAt is the smooth
-// elevation channel (used for bog bands); heightAt keeps water flat at 0.
-fn heightChannelAt(p: vec2f) -> f32 {
+// by the mask (512 is a power of two). Water is flat at level 0.
+fn heightAt(p: vec2f) -> f32 {
+  if (waterWeightAt(p) > 0.02) {
+    return 0.0;
+  }
   let g = p / TEXEL - vec2f(0.5);
   let i = floor(g);
   let s = g - i;
@@ -462,13 +449,6 @@ fn heightChannelAt(p: vec2f) -> f32 {
   let a = h00 + (h10 - h00) * fx;
   let b = h01 + (h11 - h01) * fx;
   return a + (b - a) * fy;
-}
-
-fn heightAt(p: vec2f) -> f32 {
-  if (waterWeightAt(p) > 0.02) {
-    return 0.0;
-  }
-  return heightChannelAt(p);
 }
 
 // the surface normal, central differences at one texel (land.ts)
@@ -646,26 +626,23 @@ fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
                       level : f32, time : f32) -> vec3f {
   let sw = smoothWeightsAt(p.xy);
   let waterGate = surfaceWaterGate(p.z)
-    * waterMaterialGate(sw.x);
-  let wWater = sw.x * waterGate;
-  let wDry = sw.y;
-  let wRocky = sw.z;
-  let wForest = sw.w;
-  let wGrass = max(0.0, 1.0 - wWater - wDry - wRocky - wForest);
+    * waterMaterialGate(sw.water);
+  let wWater = sw.water * waterGate;
+  let wDry = sw.dry;
+  let wRocky = sw.rocky;
+  let wForest = sw.forest;
+  let wBog = sw.bog;
+  let wGrass = max(0.0,
+    1.0 - wWater - wDry - wRocky - wForest - wBog);
   let w = max(wU, wV);
   let depthNorm = waterDepthAt(p.xy);
   let waterDepth = depthNorm * 10.0;
   let fp = max(wU, wV);
   let waterCol = waterColour(p.xy, time, waterDepth, distance, fp);
-  let elevation = heightChannelAt(p.xy);
-  let bogWet = clamp(max(1.0 - elevation / 8.0,
-                         1.0 - waterDepth / 2.0), 0.0, 1.0);
-  let bogCol = bogColour(p.xy, bogWet, distance);
   let mudBase = biomeColour(p.xy, 1, distance);
-  let shallow = 1.0 - smoothstep(0.04, 0.22, depthNorm);
-  let bottomMix = clamp((0.35 + 0.45 * bogPatch(p.xy))
-    * (0.40 + 0.60 * shallow), 0.0, 1.0);
-  let bottomCol = mix(mudBase, bogCol, bottomMix);
+  let bogBottom = biomeColour(p.xy, 5, distance);
+  let bottomMix = 1.0 - smoothstep(0.04, 0.22, depthNorm);
+  let bottomCol = mix(mudBase, bogBottom, bottomMix);
   let waterOpacity = clamp(waterDepth / 5.0, 0.0, 1.0);
   // Mud and bog are the shallow-water BOTTOM underlay: water stays
   // transparent at the shore and becomes opaque as depth increases,
@@ -674,12 +651,11 @@ fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
   var land = biomeColour(p.xy, 0, distance) * wGrass
            + biomeColour(p.xy, 1, distance) * wDry
            + biomeColour(p.xy, 2, distance) * wRocky
-           + biomeColour(p.xy, 3, distance) * wForest;
+           + biomeColour(p.xy, 3, distance) * wForest
+           + biomeColour(p.xy, 5, distance) * wBog;
   // Terrain colour bands up to 1 km; beyond 4 km a single colour which
   // is the blend of all biome colours; interpolate between.
-  let landWeight = wGrass + wDry + wRocky + wForest;
-  let bogLand = bogLandWeight(p.xy, elevation);
-  land = mix(land, bogCol * landWeight, bogLand);
+  let landWeight = wGrass + wDry + wRocky + wForest + wBog;
   let terrainAverage = vec3f(70.125, 63.25, 21.5) / 255.0;
   let farBlend = clamp((distance - 1000.0) / 3000.0, 0.0, 1.0);
   land = mix(land, terrainAverage * landWeight, farBlend);

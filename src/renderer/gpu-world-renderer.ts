@@ -54,6 +54,8 @@ export interface WorldTextures {
   biomes: Uint8Array;      // 512², Biome values
   /** 512² RGBA8 smooth render weights: water, dry, rocky, forest. */
   smooth: Uint8Array;
+  /** 512² R8 smooth bog terrain weight (0..1). */
+  bogs: Uint8Array;
   /** 512² R8 normalized water depth (0 shallow, 1 deep). */
   depths: Uint8Array;
 }
@@ -216,6 +218,12 @@ export class GpuWorldRenderer implements WorldRenderer {
       usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
     });
     this.upload(smoothTexture, world.smooth, 512 * 4, 512, 512);
+    const bogTexture = dev.createTexture({
+      size: { width: 512, height: 512 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(bogTexture, world.bogs, 512, 512, 512);
     const depthTexture = dev.createTexture({
       size: { width: 512, height: 512 },
       format: "r8unorm",
@@ -246,6 +254,8 @@ export class GpuWorldRenderer implements WorldRenderer {
           texture: { sampleType: "float" } },
         { binding: 6, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "float" } },
+        { binding: 7, visibility: allStages,
+          texture: { sampleType: "float" } },
       ],
     });
     const group0 = dev.createBindGroup({
@@ -262,6 +272,7 @@ export class GpuWorldRenderer implements WorldRenderer {
           }) },
         { binding: 5, resource: smoothTexture.createView() },
         { binding: 6, resource: depthTexture.createView() },
+        { binding: 7, resource: bogTexture.createView() },
       ],
     });
 

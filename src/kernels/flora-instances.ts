@@ -45,8 +45,8 @@ const TREE_MAX : u32 = ${TREE_MAX};
 const BOULDER_MAX : u32 = 8192u;
 
 // the tree density per biome (land.ts TREE_DENSITY):
-// forest .85, grass .02, dry .008, rocky and water bare
-const TREE_DENSITY = array<f32, 5>(0.02, 0.008, 0.0, 0.85, 0.0);
+// forest .85, grass .02, dry .008, rocky/water bare, bog .015
+const TREE_DENSITY = array<f32, 6>(0.02, 0.008, 0.0, 0.85, 0.0, 0.015);
 
 fn biomeAt(p : vec2f) -> u32 {
   let bx = i32(floor(p.x / TEXEL)) & (TEX - 1);
