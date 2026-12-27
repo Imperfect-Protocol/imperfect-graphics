@@ -66,13 +66,13 @@ export class FrameRecord {
     }
   }
 
-  /** Camera position + the eye LEVEL (shadow-field altitude). */
-  setCamPos(p: readonly [number, number, number], eyeLevel: number): void {
+  /** Camera position + the near-field core half-extent, m. */
+  setCamPos(p: readonly [number, number, number], nearHalf: number): void {
     const o = 16;
     this.words[o] = p[0];
     this.words[o + 1] = p[1];
     this.words[o + 2] = p[2];
-    this.words[o + 3] = eyeLevel;
+    this.words[o + 3] = nearHalf;
   }
 
   setRight(v: readonly [number, number, number], focal: number): void {

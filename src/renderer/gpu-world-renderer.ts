@@ -442,8 +442,9 @@ export class GpuWorldRenderer implements WorldRenderer {
     const eyeLevel = Math.max(0.0, Math.min(SHADOW_LEVELS - 1.0,
       Math.log2(Math.max(eyeHeight, 1e-6) / SHADOW_ALT_PER_LEVEL)));
     const pos = this.scene.camera.position;
+    this.terrain.setRenderRange(this.renderRange);
     this.record.viewProj = this.scene.camera.viewProj;
-    this.record.setCamPos([pos[0], pos[1], pos[2]], eyeLevel);
+    this.record.setCamPos([pos[0], pos[1], pos[2]], this.terrain.nearHalf);
     this.record.setRight([cam.rx, cam.ry, cam.rz], focalFb);
     this.record.setUp([cam.ux, cam.uy, cam.uz], this.fbW);
     this.record.setFwd([cam.fx, cam.fy, cam.fz], this.fbH);

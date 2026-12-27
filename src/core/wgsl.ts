@@ -13,7 +13,7 @@ export const WGSL_COMMON = /* wgsl */ `
 // --- the per-frame uniform: every kernel and shader reads this ------
 struct Frame {
   viewProj : mat4x4f,   // camera position + orientation -> clip
-  camPos   : vec4f,     // xyz, w = eye LEVEL (shadow-field altitude)
+  camPos   : vec4f,     // xyz, w = near-field core half-extent (m)
   right    : vec4f,     // xyz, w = focal length, framebuffer px
   up       : vec4f,     // xyz, w = framebuffer width, px
   fwd      : vec4f,     // xyz, w = framebuffer height, px

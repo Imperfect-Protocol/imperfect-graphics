@@ -28,10 +28,15 @@ import type { TileIndexMap } from "./tile-index";
 
 // --- the field's shape (plan §3: near + far, fixed cost) -------------
 
-export const NEAR_N = 162;        // near grid slots per side (160 core + 1-cell seam ring)
-export const NEAR_CELL = 12.0;    // one near-grid cell at range scale 1, m
+export const NEAR_N = 162;        // near grid slots per side at range x1 (160 core + seam ring)
+export const NEAR_CELL = 12.0;    // one near-grid cell, m (fixed world size)
 export const FAR_N = 128;         // far grid slots per side
-export const FAR_CELL = 192.0;   // far cells, m (16x NEAR_CELL; 5 fit NEAR_HALF)
+export const FAR_CELL = 192.0;   // far cells, m (16x NEAR_CELL; 5 fit NEAR_HALF at x1)
+/** Slider maximum: the near grid grows to 4x the core cell count. */
+const NEAR_MAX_SCALE = 4;
+const NEAR_MAX_N = (NEAR_N - 2) * NEAR_MAX_SCALE + 2;   // 642
+const NEAR_HALF_CELLS = (NEAR_N - 2) / 2;               // 80 core cells
+const NEAR_CELLS_PER_FAR = FAR_CELL / NEAR_CELL;        // 16
 /** The near field's core half-extent, m — the far field's interior skip.
  *  The extra outer ring of near cells overlaps the far field by one near
  *  cell (12 m), so curved side-pane projection never exposes a crack
@@ -53,6 +58,9 @@ interface QuadSlot {
   instances: GpuBuffer;
   flags: GpuBuffer;
   count: number;
+  cols: number;
+  constsBuf: GpuBuffer;
+  countBuf: GpuBuffer;
   genGroup: WgpuBindGroup;
   indexGroup: WgpuBindGroup;
   drawGroup: WgpuBindGroup;
@@ -256,7 +264,7 @@ fn terrainVs(@location(0) corner : vec3f,
   // vertex when the near edge is subdivided 2:1). The remaining near edge
   // band blends toward the far surface so the LODs meet without cracks.
   if (inst.z < 100.0) {
-    let nearHalf = ${NEAR_HALF.toFixed(1)};
+    let nearHalf = frame.camPos.w;
     let nearCell = ${NEAR_CELL.toFixed(1)};
     let farCell = ${FAR_CELL.toFixed(1)};
     let nx = floor(frame.camPos.x / nearCell) * nearCell;
@@ -405,8 +413,14 @@ interface ShadowField {
 }
 
 export class TerrainClump extends RenderClump {
-  readonly nearCount = NEAR_N * NEAR_N;
-  readonly farCount = FAR_N * FAR_N;
+  get nearCount(): number {
+    return this.near.count;
+  }
+  get farCount(): number {
+    return this.far.count;
+  }
+  private nearHalfWorld = NEAR_HALF;
+  private lastRangeScale = -1;
   private readonly quad = new QuadGeometry();
   private readonly genPipeline: WgpuComputePipeline;
   private readonly renderPipeline: WgpuRenderPipeline;
@@ -540,8 +554,61 @@ export class TerrainClump extends RenderClump {
     });
 
     // --- the two fields' buffers + groups ----------------------------
-    this.near = this.fieldSlot(NEAR_N, NEAR_CELL, 0.0);
+    // The near buffer is sized for the x4 maximum; its active grid
+    // columns/count shrink or grow with the render-range slider while
+    // the cell size stays fixed at 12 m.
+    this.near = this.fieldSlot(NEAR_MAX_N, NEAR_CELL, 0.0);
     this.far = this.fieldSlot(FAR_N, FAR_CELL, NEAR_HALF);
+    this.setRenderRange(1.0);
+  }
+
+  /** The near field's current core half-extent, m. */
+  get nearHalf(): number {
+    return this.nearHalfWorld;
+  }
+
+  /** Follow the render-range slider: keep 12 m near cells and 192 m far
+   *  cells, but grow/shrink the near grid's coverage (quantized to whole
+   *  far cells so the LOD seam stays aligned). */
+  setRenderRange(scale: number): void {
+    const s = Math.max(0.1, Math.min(NEAR_MAX_SCALE,
+      Number.isFinite(scale) ? scale : 1.0));
+    if (s === this.lastRangeScale) {
+      return;
+    }
+    this.lastRangeScale = s;
+    const units = Math.max(1, Math.round((NEAR_HALF_CELLS * s)
+      / NEAR_CELLS_PER_FAR));
+    const halfCells = Math.min((NEAR_MAX_N - 2) / 2,
+      units * NEAR_CELLS_PER_FAR);
+    const nearHalf = halfCells * NEAR_CELL;
+    const cols = halfCells * 2 + 2;
+    this.nearHalfWorld = nearHalf;
+    this.writeQuadConsts(this.near, cols, NEAR_CELL, 0.0);
+    this.writeQuadConsts(this.far, FAR_N, FAR_CELL, nearHalf);
+    this.writeCount(this.near, cols * cols);
+    this.writeCount(this.far, FAR_N * FAR_N);
+  }
+
+  private writeQuadConsts(slot: QuadSlot, n: number, cell: number,
+                          nearHalf: number): void {
+    const consts = new ArrayBuffer(32);
+    const words = new Uint32Array(consts);
+    const floats = new Float32Array(consts);
+    words[0] = n;
+    floats[1] = cell;
+    floats[2] = n / 2.0;
+    floats[3] = nearHalf;
+    floats[4] = NEAR_CELL;
+    this.gpu.queue.writeBuffer(slot.constsBuf.raw, 0, new Uint8Array(consts));
+    slot.cols = n;
+    slot.count = n * n;
+  }
+
+  private writeCount(slot: QuadSlot, count: number): void {
+    slot.count = count;
+    this.gpu.queue.writeBuffer(slot.countBuf.raw, 0,
+      new Uint32Array([count]));
   }
 
   /** One field's instances, flags, and the three groups that view
@@ -570,6 +637,8 @@ export class TerrainClump extends RenderClump {
     floats[4] = NEAR_CELL;           // the near lattice (far skip)
     const constsBuf = GpuBuffer.seeded(this.gpu, new Uint8Array(consts),
                                        BUF.STORAGE);
+    const countBuf = GpuBuffer.create(this.gpu, 16,
+                                      BUF.STORAGE | BUF.COPY_DST);
     const genGroup = this.gpu.device.createBindGroup({
       layout: this.genLayout,
       entries: [
@@ -578,9 +647,9 @@ export class TerrainClump extends RenderClump {
       ],
     });
     return {
-      instances, flags, count,
+      instances, flags, count, cols: n, constsBuf, countBuf,
       genGroup,
-      indexGroup: this.tiles.quadGroup(instances, flags, count),
+      indexGroup: this.tiles.quadGroupWithCount(instances, flags, countBuf),
       drawGroup: this.gpu.device.createBindGroup({
         layout: this.drawLayout,
         entries: [
@@ -649,7 +718,7 @@ export class TerrainClump extends RenderClump {
         }
       }
     }
-    const genWg = Math.ceil(NEAR_N / 8);
+    const genWg = Math.ceil(this.near.cols / 8);
     const genWgF = Math.ceil(FAR_N / 8);
     // generation, then each field's index-map pass — all queued in
     // order, flushed as one compute pass
@@ -657,8 +726,8 @@ export class TerrainClump extends RenderClump {
                   [genWg, genWg, 1]);
     queue.enqueue(this.genPipeline, [this.group0, this.far.genGroup],
                   [genWgF, genWgF, 1]);
-    const inN = Math.ceil(this.nearCount / 64);
-    const inF = Math.ceil(this.farCount / 64);
+    const inN = Math.ceil(this.near.count / 64);
+    const inF = Math.ceil(this.far.count / 64);
     // phase 1: the index pass reads what the gen pass wrote — the
     // pass boundary between phases is the ordering barrier
     queue.enqueue(this.tiles.quadIndexPipeline,

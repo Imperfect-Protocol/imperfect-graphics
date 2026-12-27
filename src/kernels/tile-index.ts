@@ -271,6 +271,12 @@ export class TileIndexMap {
     return this.group(instances, flags, countBuf);
   }
 
+  /** The bind group for a quad set whose active count changes per frame. */
+  quadGroupWithCount(instances: GpuBuffer, flags: GpuBuffer,
+                     countBuf: GpuBuffer): WgpuBindGroup {
+    return this.group(instances, flags, countBuf);
+  }
+
   /** The bind group for the tree set (count comes from the flora
    *  kernel's own buffer — read live in the kernel). */
   treeGroup(instances: GpuBuffer, flags: GpuBuffer,
