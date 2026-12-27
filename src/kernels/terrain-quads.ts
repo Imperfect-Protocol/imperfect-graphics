@@ -28,12 +28,15 @@ import type { TileIndexMap } from "./tile-index";
 
 // --- the field's shape (plan §3: near + far, fixed cost) -------------
 
-export const NEAR_N = 160;        // near grid slots per side
+export const NEAR_N = 162;        // near grid slots per side (160 core + 1-cell seam ring)
 export const NEAR_CELL = 12.0;    // one checker cell at level 0, m
 export const FAR_N = 128;         // far grid slots per side
 export const FAR_CELL = 192.0;   // far cells, m (16x NEAR_CELL; 5 fit NEAR_HALF)
-/** The near field's half-extent, m — the far field's interior skip. */
-export const NEAR_HALF = (NEAR_N * NEAR_CELL) / 2.0;   // 960 m
+/** The near field's core half-extent, m — the far field's interior skip.
+ *  The extra outer ring of near cells overlaps the far field by one near
+ *  cell (12 m), so curved side-pane projection never exposes a crack
+ *  between the near and far triangulations. */
+export const NEAR_HALF = ((NEAR_N - 2) * NEAR_CELL) / 2.0;   // 960 m
 /** The far field's half-extent — where the ground fully melts to fog. */
 export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 12288 m
 /** The terrain's shadow field: one cached corner-ray texture per
@@ -285,7 +288,12 @@ fn terrainVs(@location(0) corner : vec3f,
     }
   }
   out.world = vec3f(wx, wy, h);
-  let clip = paneProject(out.world);
+  var clip = paneProject(out.world);
+  // The near seam ring overlaps the far mesh; a tiny NDC depth bias keeps
+  // the near surface winning without raising its geometry.
+  if (inst.z < 100.0) {
+    clip.z -= 1e-6 * clip.w;
+  }
   out.pos = clip;
   out.depth = clip.w;
   return out;
