@@ -20,6 +20,16 @@ export interface ViewCamera {
   f: number;                             // focal length, px
   cx: number; cy: number;                // viewport centre, px
   W: number; H: number;                  // viewport size, px
+  /** Optional curved side-pane projection metadata (absent = flat front). */
+  curvedSide?: -1 | 1;
+  curvedEdgeTan?: number;
+  curvedSpan?: number;
+  curvedElevationDen?: number;
+  /** Shared eye axes for the eye-polar flare field (independent of a
+   *  three-view pane's yaw); default to the camera axes. */
+  eyeForward?: readonly [number, number, number];
+  eyeRight?: readonly [number, number, number];
+  eyeUp?: readonly [number, number, number];
 }
 
 export class Camera {
@@ -55,9 +65,11 @@ export class Camera {
       m[0], m[1], m[2], mt,
       0, 0, 0, 1,
     ];
-    const p = [                       // P, row-major
-      p00, 0, 0, 0,
-      0, p11, 0, 0,
+    const ox = (2.0 * cam.cx) / this.W - 1.0;
+    const oy = 1.0 - (2.0 * cam.cy) / this.H;
+    const p = [                       // P, row-major (off-centre pinhole)
+      p00, 0, ox, 0,
+      0, p11, oy, 0,
       0, 0, p22, p23,
       0, 0, 1, 0,
     ];

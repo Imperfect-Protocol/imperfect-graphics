@@ -25,14 +25,7 @@ fn skyVs(@builtin(vertex_index) vi : u32) -> @builtin(position) vec4f {
 fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   // reconstruct the pixel's view ray from the framebuffer position —
   // the same pinhole the CPU path walks per pixel
-  let px = frag.xy;
-  let W = frame.up.w;
-  let H = frame.fwd.w;
-  let f = frame.right.w;
-  let a = (px.x - W * 0.5) / f;
-  let b = (H * 0.5 - px.y) / f;
-  let dir = normalize(frame.fwd.xyz + a * frame.right.xyz
-                                    + b * frame.up.xyz);
+  let dir = paneRay(frag.xy);
   // the gradient: fog at the horizon, deepening with elevation —
   // the mood's own colours from the uniform (0..255, normalised)
   let t = clamp(dir.z / SKY_GRAD_SIN, 0.0, 1.0);
@@ -72,8 +65,13 @@ fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
                    + 0.05 * sin(9.0 * phi + 0.6));
     let radius = disc * (1.0 + wob);
     let solid = 1.0 - smoothstep(radius * 0.30, radius, theta);
-    let glowR = disc * SUN_GLOW * (1.0 + 0.8 * s);
-    let glow = clamp(1.0 - theta / glowR, 0.0, 1.0);
+    let glowScale = max(frame.pane.w, 0.0);
+    let glowCenter = normalize(frame.flareCenter.xyz);
+    let glowTheta = acos(clamp(dot(dir, glowCenter), -1.0, 1.0));
+    let glowR = disc * SUN_GLOW * (1.0 + 0.8 * s) * 0.65
+      * max(glowScale, 0.001);
+    let glow = clamp(1.0 - glowTheta / glowR, 0.0, 1.0)
+      * select(0.0, 1.0, glowScale > 0.0);
     col = mix(col, core, solid);
     col += mix(tint, vec3f(1.0), 0.20) * (0.10 + 0.35 * s)
            * frame.fog.w * glow * glow * (1.0 - solid) * frame.glare.y;

@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — the checker toggle and the iris exposure). */
 export class FrameRecord {
-  static readonly BYTES = 272;
+  static readonly BYTES = 368;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -183,12 +183,62 @@ export class FrameRecord {
     this.words[o + 3] = strength;
   }
 
-  /** The HDR glare amount (0 = none, 1 = looking straight into the sun)
-   *  and its brightness boost (linear gain; +20 dB by default). */
-  setGlare(amount: number, boost: number = 1.0): void {
+  /** The HDR glare amount (0 = none, 1 = looking straight into the sun),
+   *  its brightness boost (linear gain; +20 dB by default), the mood's
+   *  saturation multiplier (1 = neutral), and the water animation time. */
+  setGlare(amount: number, boost: number = 1.0,
+           saturation: number = 1.0, time: number = 0.0): void {
     const o = 64;
     this.words[o] = Math.max(0.0, Math.min(1.0, amount));
     this.words[o + 1] = Math.max(0.0, boost);
+    this.words[o + 2] = Math.max(0.0, saturation);
+    this.words[o + 3] = time;
+  }
+
+  /** The pane projection row: curved side (-1/0/+1), seam edge tan,
+   *  horizontal angular span, vertical elevation denominator. */
+  setPane(side: number, edgeTan: number, span: number,
+          elevationDen: number): void {
+    const o = 68;
+    this.words[o] = side;
+    this.words[o + 1] = edgeTan;
+    this.words[o + 2] = span;
+    this.words[o + 3] = elevationDen;
+  }
+
+  /** Shared eye axes for the eye-polar flare field. */
+  setEyeAxes(fwd: readonly [number, number, number],
+             right: readonly [number, number, number],
+             up: readonly [number, number, number]): void {
+    const o = 72;
+    this.words[o] = fwd[0];
+    this.words[o + 1] = fwd[1];
+    this.words[o + 2] = fwd[2];
+    this.words[o + 3] = 0;
+    this.words[o + 4] = right[0];
+    this.words[o + 5] = right[1];
+    this.words[o + 6] = right[2];
+    this.words[o + 7] = 0;
+    this.words[o + 8] = up[0];
+    this.words[o + 9] = up[1];
+    this.words[o + 10] = up[2];
+    this.words[o + 11] = 0;
+  }
+
+  /** EMA-smoothed flare anchor direction (world xyz). */
+  setFlareCenter(direction: readonly [number, number, number]): void {
+    const o = 84;
+    this.words[o] = direction[0];
+    this.words[o + 1] = direction[1];
+    this.words[o + 2] = direction[2];
+    this.words[o + 3] = 0;
+  }
+
+  /** Projection centre in framebuffer pixels (x, y). */
+  setViewCenter(cx: number, cy: number): void {
+    const o = 88;
+    this.words[o] = cx;
+    this.words[o + 1] = cy;
     this.words[o + 2] = 0;
     this.words[o + 3] = 0;
   }

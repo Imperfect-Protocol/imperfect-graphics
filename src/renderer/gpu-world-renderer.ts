@@ -54,6 +54,8 @@ export interface WorldTextures {
   biomes: Uint8Array;      // 512², Biome values
   /** 512² RGBA8 smooth render weights: water, dry, rocky, forest. */
   smooth: Uint8Array;
+  /** 512² R8 normalized water depth (0 shallow, 1 deep). */
+  depths: Uint8Array;
 }
 
 /** Periodic value noise for the variation texture — land.ts's vnoise
@@ -95,6 +97,12 @@ struct Frame {
   extras   : vec4f,
   grade    : vec4f,
   glare    : vec4f,
+  pane     : vec4f,
+  eyeFwd   : vec4f,
+  eyeRight : vec4f,
+  eyeUp    : vec4f,
+  flareCenter : vec4f,
+  viewCenter : vec4f,
 };
 
 @group(0) @binding(0) var hdrTex : texture_2d<f32>;
@@ -102,115 +110,28 @@ struct Frame {
 @group(0) @binding(2) var<uniform> tone : vec4f;
 @group(0) @binding(3) var<uniform> frame : Frame;
 
-fn flareLift(tint : vec3f, lift : f32) -> vec3f {
-  return mix(tint, vec3f(1.0), lift);
-}
-
-// THE LENS FLARE IN POLAR COORDINATES: every pane traces its own eye
-// ray into the same angular field around the sun direction (theta,
-// phi), so streaks, rings and ghosts meet seamlessly at the curved
-// seams instead of being redrawn per screen-space monitor.
-fn polarFlare(dir : vec3f) -> vec3f {
-  let mode = tone.y;
-  if (mode < 0.5 || frame.fog.w <= 0.001) {
-    return vec3f(0.0);
+// Shared pane ray law (kept for GPU-side projection helpers; the 2D lens
+// flare itself is drawn on the whole-panel flareCanvas, not per pixel).
+fn paneRay(px : vec2f) -> vec3f {
+  let W = frame.up.w;
+  let f = frame.right.w;
+  let C = frame.viewCenter.xy;
+  if (abs(frame.pane.x) < 0.5) {
+    let a = (px.x - C.x) / f;
+    let b = (C.y - px.y) / f;
+    return normalize(frame.fwd.xyz + a * frame.right.xyz
+                                      + b * frame.up.xyz);
   }
-  let sun = normalize(frame.sunDir.xyz);
-  let ownAlign = max(dot(normalize(frame.fwd.xyz), sun), 0.0);
-  let align = select(ownAlign, tone.z, tone.z >= 0.0);
-  if (align <= 0.05) {
-    return vec3f(0.0);
-  }
-  let disc = frame.zenith.w;
-  let s = clamp((disc - 0.035) / 0.055, 0.0, 1.0);
-  let strength = align * align * (0.75 + 0.6 * s);
-  let tint = frame.sunTint.xyz / 255.0;
-  let f = max(frame.right.w, 1.0);
-  let angularW = frame.up.w / f;
-  let angularH = frame.fwd.w / f;
-  let theta = acos(clamp(dot(dir, sun), -1.0, 1.0));
-
-  // local polar frame around the sun: world-up tangent keeps the same
-  // orientation in every pane
-  let upRef = vec3f(0.0, 0.0, 1.0);
-  var tangent = cross(upRef, sun);
-  if (length(tangent) < 1e-4) {
-    tangent = vec3f(1.0, 0.0, 0.0);
-  }
-  tangent = normalize(tangent);
-  let bitangent = normalize(cross(sun, tangent));
-  let rel = dir - sun * dot(dir, sun);
-  let phi = atan2(dot(rel, bitangent), dot(rel, tangent));
-  let u = theta * cos(phi);
-  let v = theta * sin(phi);
-
-  var col = vec3f(0.0);
-  if (mode < 1.5) {
-    // PANAVISION: long horizontal anamorphic streak, soft halo,
-    // whisper of a vertical streak
-    let len = max(0.9 * angularW * strength, 1e-4);
-    let thick = max(1.5 / f, 0.006 * angularH);
-    let along = max(1.0 - abs(u) / len, 0.0);
-    let crossV = exp(-(v * v) / max(thick * thick, 1e-8));
-    col += flareLift(tint, 0.30) * pow(along, 1.6) * crossV
-           * 0.55 * strength;
-    let halo = max(12.0 / f, 0.10 * angularH * strength);
-    let haloR = exp(-(theta * theta) / max(halo * halo, 1e-8));
-    col += flareLift(tint, 0.30) * haloR * 0.22 * strength;
-    let vlen = max(0.22 * angularH * strength, 1e-4);
-    let vthick = max(1.0 / f, 0.003 * angularH);
-    let valong = max(1.0 - abs(v) / vlen, 0.0);
-    let ucross = exp(-(u * u) / max(vthick * vthick, 1e-8));
-    col += flareLift(tint, 0.50) * pow(valong, 1.6) * ucross
-           * 0.18 * strength;
-  } else {
-    // MICHAELBAY: hot core, cross streaks, ring, ghost chain
-    let core = max(6.0 / f, 0.05 * angularH * strength);
-    let coreR = exp(-(theta * theta) / max(core * core, 1e-8));
-    col += vec3f(1.0) * coreR * 0.50 * strength;
-
-    let hlen = max(0.55 * angularW * strength, 1e-4);
-    let hthick = max(2.0 / f, 0.008 * angularH);
-    let halong = max(1.0 - abs(u) / hlen, 0.0);
-    let hcross = exp(-(v * v) / max(hthick * hthick, 1e-8));
-    col += flareLift(tint, 0.25) * pow(halong, 1.4) * hcross
-           * 0.50 * strength;
-
-    let vlen = max(0.40 * angularH * strength, 1e-4);
-    let valong = max(1.0 - abs(v) / vlen, 0.0);
-    let vcross = exp(-(u * u) / max(hthick * hthick, 1e-8));
-    col += flareLift(tint, 0.25) * pow(valong, 1.4) * vcross
-           * 0.30 * strength;
-
-    let ringR = max(30.0 / f, 0.28 * angularH * strength);
-    let ringT = max(2.0 / f, 0.01 * angularH);
-    let ringD = (theta - ringR) / max(ringT, 1e-6);
-    let ring = exp(-(ringD * ringD));
-    col += flareLift(tint, 0.30) * ring * 0.10 * strength;
-
-    let ghostR = max(4.0 / f, 0.030 * angularH);
-    let step = 0.18 * angularH;
-    for (var k = 1; k <= 5; k++) {
-      let fk = f32(k);
-      let gr = ghostR * (0.85 + 0.2 * f32((k * 3) % 4));
-      for (var side = -1; side <= 1; side += 2) {
-        let fs = f32(side);
-        let gv = fs * step * fk;
-        let gu = 0.0;
-        let d2 = (u - gu) * (u - gu) + (v - gv) * (v - gv);
-        let g = exp(-d2 / max(gr * gr, 1e-8));
-        let sel = (k + select(1, 0, side == 1)) % 3;
-        var gc = flareLift(tint, 0.10);
-        if (sel == 1) {
-          gc = mix(tint, vec3f(120.0, 190.0, 255.0) / 255.0, 0.45);
-        } else if (sel == 2) {
-          gc = mix(tint, vec3f(200.0, 140.0, 255.0) / 255.0, 0.45);
-        }
-        col += gc * g * 0.10 * strength;
-      }
-    }
-  }
-  return col * frame.glare.y * frame.extras.y;
+  let paneSide = sign(frame.pane.x);
+  let edgeTan = frame.pane.y;
+  let azSpan = frame.pane.z;
+  let t = px.x / W;
+  let edgeAz = atan(edgeTan);
+  let az = select(-(edgeAz + (1.0 - t) * azSpan),
+                  edgeAz + t * azSpan, paneSide > 0.0);
+  let b = (C.y - px.y) / f;
+  return normalize(frame.fwd.xyz + tan(az) * frame.right.xyz
+                                    + b * frame.up.xyz);
 }
 
 @vertex
@@ -224,17 +145,10 @@ fn toneVs(@builtin(vertex_index) vi : u32) -> @builtin(position) vec4f {
 fn toneFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
   let dims = vec2f(textureDimensions(hdrTex));
   let uv = frag.xy / dims;
-  let W = frame.up.w;
-  let H = frame.fwd.w;
-  let f = frame.right.w;
-  let a = (frag.xy.x - W * 0.5) / f;
-  let b = (H * 0.5 - frag.xy.y) / f;
-  let dir = normalize(frame.fwd.xyz + a * frame.right.xyz
-                                    + b * frame.up.xyz);
-  // tone.x is HDR exposure: let the light overflow instead of fitting it in.
   let exposure = max(tone.x, 0.0);
   var hdr = textureSample(hdrTex, hdrSamp, uv).rgb;
-  hdr += polarFlare(dir);
+  let luma = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
+  hdr = mix(vec3f(luma), hdr, frame.glare.z);
   hdr *= exposure;
   return vec4f(hdr, 1.0);
 }
@@ -270,6 +184,8 @@ export class GpuWorldRenderer implements WorldRenderer {
   private brightness = 1.0;
   private flareMode = 2;
   private flareAlign = -1.0;
+  private flareScale = 1.0;
+  private flareCenter: readonly [number, number, number] | null = null;
 
   private constructor(private readonly gpu: GpuDevice,
                        private readonly canvas: WgpuCanvasElement,
@@ -300,6 +216,12 @@ export class GpuWorldRenderer implements WorldRenderer {
       usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
     });
     this.upload(smoothTexture, world.smooth, 512 * 4, 512, 512);
+    const depthTexture = dev.createTexture({
+      size: { width: 512, height: 512 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(depthTexture, world.depths, 512, 512, 512);
     const noiseTexture = dev.createTexture({
       size: { width: 256, height: 256 },
       format: "rgba8unorm",
@@ -318,9 +240,11 @@ export class GpuWorldRenderer implements WorldRenderer {
           texture: { sampleType: "uint" } },
         { binding: 3, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "float" } },
-        { binding: 4, visibility: STAGE.FRAGMENT,
+        { binding: 4, visibility: allStages,
           sampler: { type: "filtering" } },
-        { binding: 5, visibility: STAGE.FRAGMENT,
+        { binding: 5, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 6, visibility: STAGE.FRAGMENT,
           texture: { sampleType: "float" } },
       ],
     });
@@ -337,6 +261,7 @@ export class GpuWorldRenderer implements WorldRenderer {
             magFilter: "linear", minFilter: "linear",
           }) },
         { binding: 5, resource: smoothTexture.createView() },
+        { binding: 6, resource: depthTexture.createView() },
       ],
     });
 
@@ -462,6 +387,15 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.flareAlign = align;
   }
 
+  setFlareScale(scale: number): void {
+    this.flareScale = Math.max(0.0, Math.min(2.5,
+      Number.isFinite(scale) ? scale : 0.0));
+  }
+
+  setFlareCenter(direction: readonly [number, number, number]): void {
+    this.flareCenter = direction;
+  }
+
   get featuresOf(): RenderFeatures {
     return { ...this.features };
   }
@@ -474,9 +408,14 @@ export class GpuWorldRenderer implements WorldRenderer {
     // the camera adopts this frame's pinhole in FRAMEBUFFER units: the
     // focal scales from CSS px, and the record's W/H follow it — the VP
     // and every screen-space law share one consistent space
-    const focalFb = cam.f * (this.fbW / Math.max(1, cam.W));
+    const scaleX = this.fbW / Math.max(1, cam.W);
+    const scaleY = this.fbH / Math.max(1, cam.H);
+    const focalFb = cam.f * scaleX;
+    const cxFb = cam.cx * scaleX;
+    const cyFb = cam.cy * scaleY;
     this.scene.camera.adopt(
-      { ...cam, f: focalFb, W: this.fbW, H: this.fbH }, focalFb);
+      { ...cam, f: focalFb, cx: cxFb, cy: cyFb,
+        W: this.fbW, H: this.fbH }, focalFb);
     // the altitude law: the checker's level from the eye height
     const eyeLevel = Math.max(0.0, Math.min(MIP_LEVELS - 1.0,
       Math.log2(Math.max(eyeHeight, 1e-6) / ALT_PER_LEVEL)));
@@ -489,10 +428,12 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setParams(K, Math.ceil(this.fbW / TILE_PX),
                           Math.ceil(this.fbH / TILE_PX), TILE_PX);
     this.record.setSunDir(this.mood.sunDir);
+    this.terrain.setShadow(eyeLevel, this.mood.sunDir,
+                           this.features.sunShadows);
     this.record.setFeatures([
       this.features.haze ? 1 : 0, this.features.relief ? 1 : 0,
       this.features.sunShadows ? 1 : 0,
-      0,
+      this.terrain.shadowBlendFactor,
     ]);
     this.record.setZenith(this.mood.zenith, this.mood.discSize);
     this.record.setFog(this.mood.fog, this.mood.brightness);
@@ -501,14 +442,24 @@ export class GpuWorldRenderer implements WorldRenderer {
                           this.exposure,
                           eyeHeight < CRASH_FLOOR_EYE_M ? 1 : 0);
     this.record.setGrade(this.mood.grade, GROUND_GRADE);
-    this.record.setGlare(this.glare, GLARE_BOOST);
+    const now = (globalThis.performance?.now?.() ?? Date.now()) / 1000.0;
+    this.record.setGlare(this.glare, GLARE_BOOST, this.mood.saturation, now);
+    const curvedSide = cam.curvedSide ?? 0;
+    this.record.setPane(curvedSide,
+      curvedSide === 0 ? 0.0 : (cam.curvedEdgeTan ?? 0.0),
+      curvedSide === 0 ? 0.0 : (cam.curvedSpan ?? 0.0),
+      this.flareScale);
+    this.record.setEyeAxes(
+      cam.eyeForward ?? [cam.fx, cam.fy, cam.fz],
+      cam.eyeRight ?? [cam.rx, cam.ry, cam.rz],
+      cam.eyeUp ?? [cam.ux, cam.uy, cam.uz]);
+    this.record.setFlareCenter(this.flareCenter ?? this.mood.sunDir);
+    this.record.setViewCenter(cxFb, cyFb);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
       new Float32Array([this.brightness, this.flareMode,
-                        this.flareAlign, 0]));
-    this.terrain.setShadow(eyeLevel, this.mood.sunDir,
-                           this.features.sunShadows);
+                        this.flareAlign, 0.0]));
     this.tiles.clear();
 
     // phase one: the kernel queue — generation + the index map, one

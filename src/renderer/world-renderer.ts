@@ -51,4 +51,11 @@ export interface WorldRenderer {
    *  one optical windshield means every pane renders the same flare
    *  strength across the curved seams. */
   setFlareAlign(align: number): void;
+
+  /** The 5-ray sun-visibility scale: 0 = no flare/glow, 1 = current,
+   *  2.5 = full five-ray visibility. Scales geometry only. */
+  setFlareScale(scale: number): void;
+
+  /** The EMA-smoothed flare anchor direction in world space. */
+  setFlareCenter(direction: readonly [number, number, number]): void;
 }
