@@ -355,16 +355,10 @@ fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
   return mix(lo, hi, t);
 }
 
-// Water only paints the flat water plane (z ~ 0), never the land walls
-// between the shore and the water surface. The material gate fades the
-// water out smoothly before the height-field shelf edge (where the mesh
-// height snaps from flat water to land), avoiding blocky shore patches.
+// Water only paints the flat water plane (z ~ 0, including the near-field
+// 2 cm depth bias), never the land walls above it.
 fn surfaceWaterGate(surfaceZ: f32) -> f32 {
-  return 1.0 - smoothstep(0.015, 0.06, surfaceZ);
-}
-
-fn waterMaterialGate(waterWeight: f32) -> f32 {
-  return smoothstep(0.08, 0.35, waterWeight);
+  return 1.0 - smoothstep(0.04, 0.10, surfaceZ);
 }
 
 // the roads and the runway (ground.ts)
@@ -625,8 +619,7 @@ fn groundColour(p: vec2f, wU: f32, wV: f32, distance: f32,
 fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
                       level : f32, time : f32) -> vec3f {
   let sw = smoothWeightsAt(p.xy);
-  let waterGate = surfaceWaterGate(p.z)
-    * waterMaterialGate(sw.water);
+  let waterGate = surfaceWaterGate(p.z);
   let wWater = sw.water * waterGate;
   let wDry = sw.dry;
   let wRocky = sw.rocky;
@@ -639,15 +632,11 @@ fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
   let waterDepth = depthNorm * 10.0;
   let fp = max(wU, wV);
   let waterCol = waterColour(p.xy, time, waterDepth, distance, fp);
-  let mudBase = biomeColour(p.xy, 1, distance);
-  let bogBottom = biomeColour(p.xy, 5, distance);
-  let bottomMix = 1.0 - smoothstep(0.04, 0.22, depthNorm);
-  let bottomCol = mix(mudBase, bogBottom, bottomMix);
+  let mudCol = biomeColour(p.xy, 1, distance);
   let waterOpacity = clamp(waterDepth / 5.0, 0.0, 1.0);
-  // Mud and bog are the shallow-water BOTTOM underlay: water stays
-  // transparent at the shore and becomes opaque as depth increases,
-  // never a floating layer on top.
-  let waterFinal = mix(bottomCol * waterCol, waterCol, waterOpacity);
+  // Mud is the bottom underlay: water is transparent where the bed is
+  // near the surface and opaque where the bed is > 5 m below it.
+  let waterFinal = mix(mudCol * waterCol, waterCol, waterOpacity);
   var land = biomeColour(p.xy, 0, distance) * wGrass
            + biomeColour(p.xy, 1, distance) * wDry
            + biomeColour(p.xy, 2, distance) * wRocky
