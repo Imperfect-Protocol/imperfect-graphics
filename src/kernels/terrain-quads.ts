@@ -284,9 +284,9 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // derivative) drives every box filter below — the exact CPU filter
   let wU = max(fwidth(p.x), 1e-4);
   let wV = max(fwidth(p.y), 1e-4);
-  var col = smoothGroundColour(p.xy, wU, wV, t, frame.camPos.w,
+  var col = smoothGroundColour(p, wU, wV, t, frame.camPos.w,
                                frame.glare.w);
-  let waterMix = smoothWeightsAt(p.xy).x;
+  let waterMix = smoothWeightsAt(p.xy).x * surfaceWaterGate(p.z);
   // VARIATION from the noise texture: the land mottles, the water
   // shimmers — blended by the smooth water weight
   let n = textureSample(noiseTex, noiseSamp, p.xy / 512.0);

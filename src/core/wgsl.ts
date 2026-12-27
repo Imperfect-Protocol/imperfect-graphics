@@ -353,6 +353,46 @@ fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
   return mix(lo, hi, t);
 }
 
+// Wet bog palette around low shorelines and shallow water: dark mossy
+// greens fading into murky blue-green/blue pools (ground.ts twin).
+const BOG_DARK = vec3f(15.0, 29.0, 20.0) / 255.0;
+const BOG_MOSS = vec3f(34.0, 58.0, 36.0) / 255.0;
+const BOG_TEAL = vec3f(20.0, 47.0, 49.0) / 255.0;
+const BOG_BLUE = vec3f(27.0, 57.0, 67.0) / 255.0;
+
+fn bogPatch(p: vec2f) -> f32 {
+  let q = p / 31.0;
+  return waterValue(waterPrimeRot(q, 7.0) * 7.0, 941u);
+}
+
+fn bogColour(p: vec2f, wetness: f32, dist: f32) -> vec3f {
+  let n1 = bogPatch(p);
+  let n2 = waterValue(waterPrimeRot(p / 19.0, 11.0) * 11.0, 947u);
+  let pick = clamp(0.55 * n1 + 0.45 * n2, 0.0, 1.0);
+  let strength = clamp((2000.0 - dist) / 1800.0, 0.0, 1.0);
+  let t = mix(0.5, pick, strength);
+  let green = mix(BOG_DARK, BOG_MOSS, t);
+  let blue = mix(BOG_TEAL, BOG_BLUE, t);
+  let blueMix = clamp(0.20 + 0.55 * wetness + (t - 0.5) * 0.5, 0.0, 1.0);
+  return mix(green, blue, blueMix);
+}
+
+fn bogLandWeight(p: vec2f, surfaceZ: f32) -> f32 {
+  let shore = 1.0 - smoothstep(1.0, 8.0, surfaceZ);
+  return clamp(shore * (0.55 + 0.45 * bogPatch(p)), 0.0, 1.0);
+}
+
+fn bogWaterWeight(p: vec2f, depthNorm: f32) -> f32 {
+  let shore = 1.0 - smoothstep(0.04, 0.22, depthNorm);
+  return clamp(shore * (0.55 + 0.45 * bogPatch(p)), 0.0, 1.0);
+}
+
+// Water only paints the flat water plane (z ~ 0), never the land walls
+// between the shore and the water surface.
+fn surfaceWaterGate(surfaceZ: f32) -> f32 {
+  return 1.0 - smoothstep(0.015, 0.06, surfaceZ);
+}
+
 // the roads and the runway (ground.ts)
 const ROAD_COLOUR = vec3f(74.0, 78.0, 84.0) / 255.0;
 const ROAD_PATCH  = vec3f(78.0, 82.0, 88.0) / 255.0;
@@ -373,18 +413,19 @@ fn hash01v(ix: i32, iy: i32, salt: i32) -> f32 {
   return f32(h) / 4294967296.0;
 }
 
-// Sharpened biome weights at a world point (water, dry, rocky, forest;
-// grass is the remainder). Cube each weight and renormalize so borders
-// between terrain textures and water stay crisp instead of blurry.
+// Smooth biome weights at a world point (water, dry, rocky, forest;
+// grass is the remainder). Each weight wears an S-curve and is
+// renormalized so borders curve gently across texels instead of
+// snapping or banding.
 fn smoothWeightsAt(p : vec2f) -> vec4f {
   let raw = textureSampleLevel(smoothTex, noiseSamp, p / PERIOD, 0.0);
   let w = vec4f(clamp(raw.x, 0.0, 1.0), clamp(raw.y, 0.0, 1.0),
                 clamp(raw.z, 0.0, 1.0), clamp(raw.w, 0.0, 1.0));
   let grass = max(0.0, 1.0 - w.x - w.y - w.z - w.w);
-  let p3 = w * w * w;
-  let g3 = grass * grass * grass;
-  let total = max(p3.x + p3.y + p3.z + p3.w + g3, 1e-6);
-  return p3 / total;
+  let pS = w * w * (vec4f(3.0) - 2.0 * w);
+  let gS = grass * grass * (3.0 - 2.0 * grass);
+  let total = max(pS.x + pS.y + pS.z + pS.w + gS, 1e-6);
+  return pS / total;
 }
 
 // Water weight at a world point (channel 0 of smoothTex, sharpened).
@@ -595,34 +636,43 @@ fn groundColour(p: vec2f, wU: f32, wV: f32, distance: f32,
 // (water, dry, rocky, forest; grass = remainder), blend the palettes,
 // then paint roads/runway on top. This is the smooth colour law shared
 // by the GPU terrain shader (SyndiNERD's smoothstep transitions).
-fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
+fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
                       level : f32, time : f32) -> vec3f {
-  let sw = smoothWeightsAt(p);
-  let wWater = sw.x;
+  let sw = smoothWeightsAt(p.xy);
+  let waterGate = surfaceWaterGate(p.z);
+  let wWater = sw.x * waterGate;
   let wDry = sw.y;
   let wRocky = sw.z;
   let wForest = sw.w;
   let wGrass = max(0.0, 1.0 - wWater - wDry - wRocky - wForest);
   let w = max(wU, wV);
-  let waterDepth = waterDepthAt(p) * 10.0;
+  let depthNorm = waterDepthAt(p.xy);
+  let waterDepth = depthNorm * 10.0;
   let fp = max(wU, wV);
-  let waterCol = waterColour(p, time, waterDepth, distance, fp);
-  let mudCol = biomeColour(p, 1, distance);
+  let waterCol = waterColour(p.xy, time, waterDepth, distance, fp);
+  let bogWet = clamp(max(1.0 - p.z / 8.0,
+                         1.0 - waterDepth / 2.0), 0.0, 1.0);
+  let bogCol = bogColour(p.xy, bogWet, distance);
+  let mudCol = bogCol;
   let waterOpacity = clamp(waterDepth / 5.0, 0.0, 1.0);
-  let waterFinal = mix(mudCol * waterCol, waterCol, waterOpacity);
-  var land = biomeColour(p, 0, distance) * wGrass
-           + biomeColour(p, 1, distance) * wDry
-           + biomeColour(p, 2, distance) * wRocky
-           + biomeColour(p, 3, distance) * wForest;
+  var waterFinal = mix(mudCol * waterCol, waterCol, waterOpacity);
+  let bogWater = bogWaterWeight(p.xy, depthNorm);
+  waterFinal = mix(waterFinal, bogCol, bogWater);
+  var land = biomeColour(p.xy, 0, distance) * wGrass
+           + biomeColour(p.xy, 1, distance) * wDry
+           + biomeColour(p.xy, 2, distance) * wRocky
+           + biomeColour(p.xy, 3, distance) * wForest;
   // Terrain colour bands up to 1 km; beyond 4 km a single colour which
   // is the blend of all biome colours; interpolate between.
   let landWeight = wGrass + wDry + wRocky + wForest;
+  let bogLand = bogLandWeight(p.xy, p.z);
+  land = mix(land, bogCol * landWeight, bogLand);
   let terrainAverage = vec3f(70.125, 63.25, 21.5) / 255.0;
   let farBlend = clamp((distance - 1000.0) / 3000.0, 0.0, 1.0);
   land = mix(land, terrainAverage * landWeight, farBlend);
   var colour = land + waterFinal * wWater;
   // roads: asphalt strips, box-filtered, fading out into the water
-  let d = roadDistances(p);
+  let d = roadDistances(p.xy);
   let wUf = min(wU, 200.0);
   let wVf = min(wV, 200.0);
   let covX = intervalCoverage(p.x - wUf * 0.5, p.x + wUf * 0.5,
