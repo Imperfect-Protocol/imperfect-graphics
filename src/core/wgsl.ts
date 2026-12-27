@@ -398,7 +398,9 @@ fn smoothWeightsAt(p : vec2f) -> SmoothWeights {
   let bogRaw = textureSampleLevel(bogTex, noiseSamp, p / PERIOD, 0.0).r;
   let w = vec4f(clamp(raw.x, 0.0, 1.0), clamp(raw.y, 0.0, 1.0),
                 clamp(raw.z, 0.0, 1.0), clamp(raw.w, 0.0, 1.0));
-  let bog = clamp(bogRaw, 0.0, 1.0);
+  // Water texels store the procedural underwater mud/bog mix in bogTex;
+  // mask it out of the land weights so it only feeds the submerged bottom.
+  let bog = clamp(bogRaw, 0.0, 1.0) * (1.0 - w.x);
   let grass = max(0.0, 1.0 - w.x - w.y - w.z - w.w - bog);
   let pS = w * w * (vec4f(3.0) - 2.0 * w);
   let bS = bog * bog * (3.0 - 2.0 * bog);
@@ -632,11 +634,17 @@ fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
   let waterDepth = depthNorm * 10.0;
   let fp = max(wU, wV);
   let waterCol = waterColour(p.xy, time, waterDepth, distance, fp);
-  let mudCol = biomeColour(p.xy, 1, distance);
+  let mudBase = biomeColour(p.xy, 1, distance);
+  let bogBase = biomeColour(p.xy, 5, distance);
+  let bottomMix = clamp(
+    textureSampleLevel(bogTex, noiseSamp, p.xy / PERIOD, 0.0).r,
+    0.0, 1.0);
+  let bottomCol = mix(mudBase, bogBase, bottomMix);
   let waterOpacity = clamp(waterDepth / 5.0, 0.0, 1.0);
-  // Mud is the bottom underlay: water is transparent where the bed is
-  // near the surface and opaque where the bed is > 5 m below it.
-  let waterFinal = mix(mudCol * waterCol, waterCol, waterOpacity);
+  // The land under water is a procedural mud/bog terrain texture: water is
+  // transparent where the bed is near the surface and opaque where it is
+  // > 5 m below it.
+  let waterFinal = mix(bottomCol * waterCol, waterCol, waterOpacity);
   var land = biomeColour(p.xy, 0, distance) * wGrass
            + biomeColour(p.xy, 1, distance) * wDry
            + biomeColour(p.xy, 2, distance) * wRocky
