@@ -286,7 +286,8 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   let wV = max(fwidth(p.y), 1e-4);
   var col = smoothGroundColour(p, wU, wV, t, frame.camPos.w,
                                frame.glare.w);
-  let waterMix = smoothWeightsAt(p.xy).x * surfaceWaterGate(p.z);
+  let rawWater = smoothWeightsAt(p.xy).x;
+  let waterMix = rawWater * surfaceWaterGate(p.z) * waterMaterialGate(rawWater);
   // VARIATION from the noise texture: the land mottles, the water
   // shimmers — blended by the smooth water weight
   let n = textureSample(noiseTex, noiseSamp, p.xy / 512.0);

@@ -377,20 +377,21 @@ fn bogColour(p: vec2f, wetness: f32, dist: f32) -> vec3f {
   return mix(green, blue, blueMix);
 }
 
-fn bogLandWeight(p: vec2f, surfaceZ: f32) -> f32 {
-  let shore = 1.0 - smoothstep(1.0, 8.0, surfaceZ);
-  return clamp(shore * (0.55 + 0.45 * bogPatch(p)), 0.0, 1.0);
-}
-
-fn bogWaterWeight(p: vec2f, depthNorm: f32) -> f32 {
-  let shore = 1.0 - smoothstep(0.04, 0.22, depthNorm);
+fn bogLandWeight(p: vec2f, elevation: f32) -> f32 {
+  let shore = 1.0 - smoothstep(1.0, 8.0, elevation);
   return clamp(shore * (0.55 + 0.45 * bogPatch(p)), 0.0, 1.0);
 }
 
 // Water only paints the flat water plane (z ~ 0), never the land walls
-// between the shore and the water surface.
+// between the shore and the water surface. The material gate fades the
+// water out smoothly before the height-field shelf edge (where the mesh
+// height snaps from flat water to land), avoiding blocky shore patches.
 fn surfaceWaterGate(surfaceZ: f32) -> f32 {
   return 1.0 - smoothstep(0.015, 0.06, surfaceZ);
+}
+
+fn waterMaterialGate(waterWeight: f32) -> f32 {
+  return smoothstep(0.08, 0.35, waterWeight);
 }
 
 // the roads and the runway (ground.ts)
@@ -442,11 +443,9 @@ fn waterDepthAt(p : vec2f) -> f32 {
 // --- the terrain's height, hermite-interpolated (land.ts) -----------
 // Reads the height texture exactly as the CPU heightAt reads HEIGHT:
 // texel-space - 0.5, floor, smoothstep weights, 2x2 bilinear, wrapped
-// by the mask (512 is a power of two). Water is flat at level 0.
-fn heightAt(p: vec2f) -> f32 {
-  if (waterWeightAt(p) > 0.02) {
-    return 0.0;
-  }
+// by the mask (512 is a power of two). heightChannelAt is the smooth
+// elevation channel (used for bog bands); heightAt keeps water flat at 0.
+fn heightChannelAt(p: vec2f) -> f32 {
   let g = p / TEXEL - vec2f(0.5);
   let i = floor(g);
   let s = g - i;
@@ -463,6 +462,13 @@ fn heightAt(p: vec2f) -> f32 {
   let a = h00 + (h10 - h00) * fx;
   let b = h01 + (h11 - h01) * fx;
   return a + (b - a) * fy;
+}
+
+fn heightAt(p: vec2f) -> f32 {
+  if (waterWeightAt(p) > 0.02) {
+    return 0.0;
+  }
+  return heightChannelAt(p);
 }
 
 // the surface normal, central differences at one texel (land.ts)
@@ -639,7 +645,8 @@ fn groundColour(p: vec2f, wU: f32, wV: f32, distance: f32,
 fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
                       level : f32, time : f32) -> vec3f {
   let sw = smoothWeightsAt(p.xy);
-  let waterGate = surfaceWaterGate(p.z);
+  let waterGate = surfaceWaterGate(p.z)
+    * waterMaterialGate(sw.x);
   let wWater = sw.x * waterGate;
   let wDry = sw.y;
   let wRocky = sw.z;
@@ -650,14 +657,20 @@ fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
   let waterDepth = depthNorm * 10.0;
   let fp = max(wU, wV);
   let waterCol = waterColour(p.xy, time, waterDepth, distance, fp);
-  let bogWet = clamp(max(1.0 - p.z / 8.0,
+  let elevation = heightChannelAt(p.xy);
+  let bogWet = clamp(max(1.0 - elevation / 8.0,
                          1.0 - waterDepth / 2.0), 0.0, 1.0);
   let bogCol = bogColour(p.xy, bogWet, distance);
-  let mudCol = bogCol;
+  let mudBase = biomeColour(p.xy, 1, distance);
+  let shallow = 1.0 - smoothstep(0.04, 0.22, depthNorm);
+  let bottomMix = clamp((0.35 + 0.45 * bogPatch(p.xy))
+    * (0.40 + 0.60 * shallow), 0.0, 1.0);
+  let bottomCol = mix(mudBase, bogCol, bottomMix);
   let waterOpacity = clamp(waterDepth / 5.0, 0.0, 1.0);
-  var waterFinal = mix(mudCol * waterCol, waterCol, waterOpacity);
-  let bogWater = bogWaterWeight(p.xy, depthNorm);
-  waterFinal = mix(waterFinal, bogCol, bogWater);
+  // Mud and bog are the shallow-water BOTTOM underlay: water stays
+  // transparent at the shore and becomes opaque as depth increases,
+  // never a floating layer on top.
+  let waterFinal = mix(bottomCol * waterCol, waterCol, waterOpacity);
   var land = biomeColour(p.xy, 0, distance) * wGrass
            + biomeColour(p.xy, 1, distance) * wDry
            + biomeColour(p.xy, 2, distance) * wRocky
@@ -665,7 +678,7 @@ fn smoothGroundColour(p : vec3f, wU : f32, wV : f32, distance : f32,
   // Terrain colour bands up to 1 km; beyond 4 km a single colour which
   // is the blend of all biome colours; interpolate between.
   let landWeight = wGrass + wDry + wRocky + wForest;
-  let bogLand = bogLandWeight(p.xy, p.z);
+  let bogLand = bogLandWeight(p.xy, elevation);
   land = mix(land, bogCol * landWeight, bogLand);
   let terrainAverage = vec3f(70.125, 63.25, 21.5) / 255.0;
   let farBlend = clamp((distance - 1000.0) / 3000.0, 0.0, 1.0);
