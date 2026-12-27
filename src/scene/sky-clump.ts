@@ -10,6 +10,7 @@ import type { WgpuBindGroup, WgpuBindGroupLayout,
               WgpuRenderPassEncoder, WgpuRenderPipeline } from "../types";
 import { RenderClump } from "./scene";
 import { WGSL_COMMON } from "../core/wgsl";
+import { FAR_HALF } from "../kernels/terrain-quads";
 
 const SKY_WGSL = /* wgsl */ `
 @vertex
@@ -36,6 +37,13 @@ fn skyFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
     let below = smoothstep(0.0, 0.06, -dir.z);
     var earth = SKY_GROUND_COLOUR * frame.sunTint.w;
     earth *= gradeFilter(frame.grade.w);
+    // Same haze law as the terrain: grazing rays see distant ground and
+    // dissolve into the horizon fog, so the earth backdrop sits below
+    // the haze band instead of above it.
+    let groundDist = max(frame.camPos.z, 0.0) / max(-dir.z, 0.001);
+    let haze = clamp((groundDist - ${FAR_HALF.toFixed(1)} * 0.55)
+                     / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
+    earth = mix(earth, frame.fog.xyz / 255.0, haze);
     col = mix(col, earth, below);
   }
   // THE CRASH FLOOR: 15° under the horizon the background is black —

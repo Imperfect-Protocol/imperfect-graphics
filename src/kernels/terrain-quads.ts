@@ -381,11 +381,9 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   if (frame.features.x > 0.5) {
     let mixF = clamp((t - ${FAR_HALF.toFixed(1)} * 0.55)
                      / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
-    // Over water the haze is water fog (deep blue), never terrain fog.
-    let waterFog = mix(vec3f(23.0, 53.0, 89.0) / 255.0,
-                       vec3f(13.0, 31.0, 59.0) / 255.0,
-                       waterDepthAt(p.xy));
-    let hazeTarget = mix(frame.fog.xyz / 255.0, waterFog, waterMix);
+    // Haze is the mood's own fog over both land and water, so distant
+    // water dissolves into the horizon exactly like the terrain.
+    let hazeTarget = frame.fog.xyz / 255.0;
     col = mix(col, hazeTarget, mixF);
   }
   // HDR glare: lift darkness and desaturate when looking into the sun
