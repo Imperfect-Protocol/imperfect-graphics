@@ -30,12 +30,12 @@ import type { TileIndexMap } from "./tile-index";
 
 export const NEAR_N = 160;        // near grid slots per side
 export const NEAR_CELL = 12.0;    // one checker cell at level 0, m
-export const FAR_N = 160;         // far grid slots per side
-export const FAR_CELL = 160.0;   // far cells, m
+export const FAR_N = 128;         // far grid slots per side
+export const FAR_CELL = 192.0;   // far cells, m (16x NEAR_CELL; 5 fit NEAR_HALF)
 /** The near field's half-extent, m — the far field's interior skip. */
 export const NEAR_HALF = (NEAR_N * NEAR_CELL) / 2.0;   // 960 m
 /** The far field's half-extent — where the ground fully melts to fog. */
-export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 10240 m
+export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 12288 m
 /** The terrain's shadow field: one cached corner-ray texture per
  *  checker level, regenerated only when the displayed level changes. */
 const SHADOW_PERIOD = 8192.0;
@@ -78,11 +78,11 @@ fn terrainQuadGen(@builtin(global_invocation_id) gid : vec3u) {
   }
   let nx = floor(frame.camPos.x / consts.nearCell) * consts.nearCell;
   let ny = floor(frame.camPos.y / consts.nearCell) * consts.nearCell;
-  // The far grid is anchored to the near field's left/bottom edge so its
-  // cell boundaries align exactly with the near-field boundary (no
-  // straddling far cells, no LOD seam).
-  let ox = select(nx, nx - consts.nearHalf, consts.nearHalf > 0.0);
-  let oy = select(ny, ny - consts.nearHalf, consts.nearHalf > 0.0);
+  // Both grids share the near-field centre. FAR_CELL is a multiple of
+  // NEAR_CELL and NEAR_HALF is a multiple of FAR_CELL, so every far-grid
+  // vertex lands on a near-grid vertex and the LOD boundary is seam-free.
+  let ox = nx;
+  let oy = ny;
   let wx = ox + (f32(ix) - consts.half) * consts.cell;
   let wy = oy + (f32(iy) - consts.half) * consts.cell;
   let index = u32(iy) * u32(consts.cols) + u32(ix);
@@ -208,18 +208,15 @@ fn shadowVisibility(p : vec2f) -> f32 {
 }
 
 // The far field's coarse mesh height at p (matches the far quads'
-// 160 m triangulation exactly: diagonal (0,0)-(1,1), anchored to the
-// near field boundary so the near/far edges coincide).
+// 192 m triangulation exactly: diagonal (0,0)-(1,1), on the same
+// near-centred lattice so far vertices coincide with near vertices).
 fn farMeshHeightAt(p : vec2f) -> f32 {
   let cell = ${FAR_CELL.toFixed(1)};
-  let nearHalf = ${NEAR_HALF.toFixed(1)};
   let nearCell = ${NEAR_CELL.toFixed(1)};
   let nx = floor(frame.camPos.x / nearCell) * nearCell;
   let ny = floor(frame.camPos.y / nearCell) * nearCell;
-  let fx0 = nx - nearHalf;
-  let fy0 = ny - nearHalf;
-  let x0 = fx0 + floor((p.x - fx0) / cell) * cell;
-  let y0 = fy0 + floor((p.y - fy0) / cell) * cell;
+  let x0 = nx + floor((p.x - nx) / cell) * cell;
+  let y0 = ny + floor((p.y - ny) / cell) * cell;
   let fx = (p.x - x0) / cell;
   let fy = (p.y - y0) / cell;
   let h00 = heightAt(vec2f(x0, y0));
@@ -247,45 +244,45 @@ fn terrainVs(@location(0) corner : vec3f,
     out.depth = 0.0;
     return out;
   }
-  var wx = inst.x + corner.x * inst.z;
-  var wy = inst.y + corner.y * inst.z;
-  // Near field: add a 2-pixel skirt outside its boundary (world size
-  // computed from the focal length at the boundary distance) so the near
-  // mesh overlaps the far mesh by ~2 px instead of meeting on an edge.
-  if (inst.z < 100.0) {
-    let nearHalf = ${NEAR_HALF.toFixed(1)};
-    let nearCell = ${NEAR_CELL.toFixed(1)};
-    let nx = floor(frame.camPos.x / nearCell) * nearCell;
-    let ny = floor(frame.camPos.y / nearCell) * nearCell;
-    let overlap = 2.0 * nearHalf / max(frame.right.w, 1.0);
-    let eps = 0.01;
-    if (wx <= nx - nearHalf + eps) {
-      wx -= overlap;
-    } else if (wx >= nx + nearHalf - eps) {
-      wx += overlap;
-    }
-    if (wy <= ny - nearHalf + eps) {
-      wy -= overlap;
-    } else if (wy >= ny + nearHalf - eps) {
-      wy += overlap;
-    }
-  }
+  let wx = inst.x + corner.x * inst.z;
+  let wy = inst.y + corner.y * inst.z;
   var h = heightAt(vec2f(wx, wy));
-  // Near-field edge weld: blend the near mesh's height toward the far
-  // mesh height over the last far-cell band, so the two LOD levels meet
-  // without vertical gaps.
+  // Near-field LOD stitch: boundary vertices of the near tile are snapped
+  // onto the far tile's edge segment — linear interpolation between the
+  // two far-grid vertices that bound the segment (e.g. every second near
+  // vertex when the near edge is subdivided 2:1). The remaining near edge
+  // band blends toward the far surface so the LODs meet without cracks.
   if (inst.z < 100.0) {
     let nearHalf = ${NEAR_HALF.toFixed(1)};
     let nearCell = ${NEAR_CELL.toFixed(1)};
+    let farCell = ${FAR_CELL.toFixed(1)};
     let nx = floor(frame.camPos.x / nearCell) * nearCell;
     let ny = floor(frame.camPos.y / nearCell) * nearCell;
-    let edge = min(min(nx + nearHalf - wx, wx - (nx - nearHalf)),
-                   min(ny + nearHalf - wy, wy - (ny - nearHalf)));
-    let t = clamp(1.0 - edge / ${FAR_CELL.toFixed(1)}, 0.0, 1.0);
-    if (t > 0.0) {
-      h = mix(h, farMeshHeightAt(vec2f(wx, wy)), t);
+    let left = nx - nearHalf;
+    let right = nx + nearHalf;
+    let bottom = ny - nearHalf;
+    let top = ny + nearHalf;
+    let eps = 0.001;
+    if (abs(wx - left) < eps || abs(wx - right) < eps) {
+      let edgeX = select(right, left, abs(wx - left) < eps);
+      let y0 = ny + floor((wy - ny) / farCell) * farCell;
+      let f = (wy - y0) / farCell;
+      h = mix(heightAt(vec2f(edgeX, y0)),
+              heightAt(vec2f(edgeX, y0 + farCell)), f);
+    } else if (abs(wy - bottom) < eps || abs(wy - top) < eps) {
+      let edgeY = select(top, bottom, abs(wy - bottom) < eps);
+      let x0 = nx + floor((wx - nx) / farCell) * farCell;
+      let f = (wx - x0) / farCell;
+      h = mix(heightAt(vec2f(x0, edgeY)),
+              heightAt(vec2f(x0 + farCell, edgeY)), f);
+    } else {
+      let edge = min(min(right - wx, wx - left),
+                     min(top - wy, wy - bottom));
+      let t = clamp(1.0 - edge / farCell, 0.0, 1.0);
+      if (t > 0.0) {
+        h = mix(h, farMeshHeightAt(vec2f(wx, wy)), t);
+      }
     }
-    h += 0.02;                                // near wins the 2 px overlap
   }
   out.world = vec3f(wx, wy, h);
   let clip = paneProject(out.world);
