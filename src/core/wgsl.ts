@@ -418,11 +418,9 @@ fn waterDepthAt(p : vec2f) -> f32 {
 // --- the terrain's height, hermite-interpolated (land.ts) -----------
 // Reads the height texture exactly as the CPU heightAt reads HEIGHT:
 // texel-space - 0.5, floor, smoothstep weights, 2x2 bilinear, wrapped
-// by the mask (512 is a power of two). Water is flat at level 0.
+// by the mask (512 is a power of two). Terrain stays continuous through
+// the waterline; water is drawn on top where the terrain is at sea level.
 fn heightAt(p: vec2f) -> f32 {
-  if (waterWeightAt(p) > 0.02) {
-    return 0.0;
-  }
   let g = p / TEXEL - vec2f(0.5);
   let i = floor(g);
   let s = g - i;
