@@ -389,6 +389,8 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   // THE HOUR'S GRADE: the ground wears the mood's colour (mean-1
   // filter — tint, not darken), before the haze melts it to the fog
   col *= gradeFilter(frame.grade.w);
+  // Dynamic aircraft landing/taxi spot lights add light to terrain texels.
+  col += headlightIllumination(p) * 0.55;
   // haze: the ground melts to full fog BEFORE the far field's edge,
   // so the world dissolves into the sky with no visible rim
   if (frame.features.x > 0.5) {

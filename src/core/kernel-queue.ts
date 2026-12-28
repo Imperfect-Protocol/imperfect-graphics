@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — render range, iris exposure and crash gate). */
 export class FrameRecord {
-  static readonly BYTES = 368;
+  static readonly BYTES = 464;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -241,6 +241,40 @@ export class FrameRecord {
     this.words[o + 1] = cy;
     this.words[o + 2] = 0;
     this.words[o + 3] = 0;
+  }
+
+  /** Dynamic aircraft spot lights (up to two: landing + taxi headlights). */
+  setAircraftLights(lights: readonly {
+    readonly position: readonly [number, number, number];
+    readonly direction: readonly [number, number, number];
+    readonly intensity: number;
+    readonly range: number;
+    readonly cosInner: number;
+    readonly cosOuter: number;
+  }[]): void {
+    const o = 92;
+    for (let i = 0; i < 2; i++) {
+      const base = o + i * 12;
+      const light = lights[i];
+      if (light === undefined) {
+        for (let j = 0; j < 12; j++) {
+          this.words[base + j] = 0;
+        }
+        continue;
+      }
+      this.words[base] = light.position[0];
+      this.words[base + 1] = light.position[1];
+      this.words[base + 2] = light.position[2];
+      this.words[base + 3] = light.intensity;
+      this.words[base + 4] = light.direction[0];
+      this.words[base + 5] = light.direction[1];
+      this.words[base + 6] = light.direction[2];
+      this.words[base + 7] = light.range;
+      this.words[base + 8] = light.cosInner;
+      this.words[base + 9] = light.cosOuter;
+      this.words[base + 10] = 0;
+      this.words[base + 11] = 0;
+    }
   }
 
   get data(): Float32Array {

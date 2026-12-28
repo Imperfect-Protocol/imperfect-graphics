@@ -34,7 +34,9 @@ import {
   DEFAULT_TIME_OF_DAY, GROUND_GRADE, SKY_MOODS,
   type SkyMood, type TimeOfDay,
 } from "./time-of-day";
-import { CRASH_FLOOR_EYE_M, type WorldRenderer } from "./world-renderer";
+import {
+  CRASH_FLOOR_EYE_M, type AircraftSpotLight, type WorldRenderer,
+} from "./world-renderer";
 
 /** The altitude rung for the shadow field's level selection. */
 const SHADOW_ALT_PER_LEVEL = 125.0 * 0.3048;
@@ -189,6 +191,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private flareAlign = -1.0;
   private flareScale = 1.0;
   private flareCenter: readonly [number, number, number] | null = null;
+  private aircraftLights: readonly AircraftSpotLight[] = [];
 
   private constructor(private readonly gpu: GpuDevice,
                        private readonly canvas: WgpuCanvasElement,
@@ -396,6 +399,10 @@ export class GpuWorldRenderer implements WorldRenderer {
       Number.isFinite(scale) ? scale : 1.0));
   }
 
+  setAircraftLights(lights: readonly AircraftSpotLight[]): void {
+    this.aircraftLights = lights;
+  }
+
   setFlare(mode: number): void {
     this.flareMode = Math.max(0, Math.min(2, Math.round(mode)));
   }
@@ -478,6 +485,7 @@ export class GpuWorldRenderer implements WorldRenderer {
       cam.eyeUp ?? [cam.ux, cam.uy, cam.uz]);
     this.record.setFlareCenter(this.flareCenter ?? this.mood.sunDir);
     this.record.setViewCenter(cxFb, cyFb);
+    this.record.setAircraftLights(this.aircraftLights);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,

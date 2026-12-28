@@ -32,6 +32,12 @@ struct Frame {
   eyeUp    : vec4f,     // shared eye up axis (xyz)
   flareCenter : vec4f,  // EMA-smoothed flare anchor direction (world xyz)
   viewCenter  : vec4f,  // x = projection centre x, y = projection centre y (fb px)
+  headlight0Pos : vec4f,  // xyz world mount, w intensity
+  headlight0Dir : vec4f,  // xyz aim direction, w max range
+  headlight0Cone : vec4f, // x = cos(inner), y = cos(outer)
+  headlight1Pos : vec4f,
+  headlight1Dir : vec4f,
+  headlight1Cone : vec4f,
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 
@@ -45,6 +51,36 @@ fn renderRangeScale() -> f32 {
 // compare against their base (1x) thresholds.
 fn rangeDist(d : f32) -> f32 {
   return d / renderRangeScale();
+}
+
+// Dynamic aircraft spot lights (C172 left-wing landing/taxi headlights):
+// evaluated per terrain texel in the fragment shader.
+fn spotLightContribution(worldPos: vec3f, lightPos: vec4f,
+                         lightDir: vec4f, lightCone: vec4f) -> f32 {
+  if (lightPos.w <= 0.0001) {
+    return 0.0;
+  }
+  let toTexel = worldPos - lightPos.xyz;
+  let dist = length(toTexel);
+  if (dist < 0.05 || dist > lightDir.w) {
+    return 0.0;
+  }
+  let cosTheta = dot(toTexel / dist, lightDir.xyz);
+  if (cosTheta <= lightCone.y) {
+    return 0.0;
+  }
+  let cone = smoothstep(lightCone.y, lightCone.x, cosTheta);
+  let range = 1.0 - clamp(dist / lightDir.w, 0.0, 1.0);
+  let falloff = range * range / (1.0 + 0.0004 * dist * dist);
+  return lightPos.w * cone * falloff;
+}
+
+fn headlightIllumination(worldPos: vec3f) -> vec3f {
+  let a = spotLightContribution(worldPos, frame.headlight0Pos,
+    frame.headlight0Dir, frame.headlight0Cone);
+  let b = spotLightContribution(worldPos, frame.headlight1Pos,
+    frame.headlight1Dir, frame.headlight1Cone);
+  return vec3f(1.0, 0.93, 0.76) * (a + b);
 }
 
 // Haze reference: at range 2.4 the haze equals the original x1 distance;

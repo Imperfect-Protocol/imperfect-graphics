@@ -13,7 +13,7 @@ export type { BakeJob } from "./core/bake-queue";
 export { WGSL_COMMON, hash01v } from "./core/wgsl";
 export type { RenderFeatures } from "./renderer/features";
 export { DEFAULT_FEATURES } from "./renderer/features";
-export type { WorldRenderer } from "./renderer/world-renderer";
+export type { AircraftSpotLight, WorldRenderer } from "./renderer/world-renderer";
 export { GpuWorldRenderer } from "./renderer/gpu-world-renderer";
 export type { WorldTextures } from "./renderer/gpu-world-renderer";
 export { CRASH_FLOOR_EYE_M } from "./renderer/world-renderer";

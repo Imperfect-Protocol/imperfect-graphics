@@ -17,6 +17,16 @@ import type { TimeOfDay } from "./time-of-day";
  *  far field's box ends long before the eye's reach at altitude). */
 export const CRASH_FLOOR_EYE_M = 25.0;
 
+/** One aircraft dynamic spot light (landing/taxi headlight) in world space. */
+export interface AircraftSpotLight {
+  readonly position: readonly [number, number, number];
+  readonly direction: readonly [number, number, number];
+  readonly intensity: number;
+  readonly range: number;
+  readonly cosInner: number;
+  readonly cosOuter: number;
+}
+
 export interface WorldRenderer {
   /** False after device loss — the caller falls back to the CPU path. */
   readonly ready: boolean;
@@ -27,6 +37,10 @@ export interface WorldRenderer {
   /** Render one frame of the world through the given camera. The eye
    *  height drives the shadow field's altitude level. */
   renderFrame(cam: ViewCamera, eyeHeight: number): void;
+
+  /** Dynamic aircraft spot lights that illuminate terrain texels in the
+   *  fragment shader (landing/taxi headlights). */
+  setAircraftLights(lights: readonly AircraftSpotLight[]): void;
 
   /** The render-range slider: scales high-detail terrain, texture-detail
    *  and haze distances. */
