@@ -587,9 +587,9 @@ fn pavedRectCoverage(p: vec2f, wU: f32, wV: f32, r: vec4f) -> f32 {
 }
 
 fn taxiwayShade(x: f32, y: f32, distance: f32, r: vec4f) -> vec3f {
-  let patch = i32(floor((x + y) / 30.0)) & 1;
+  let paving = i32(floor((x + y) / 30.0)) & 1;
   let base = select(vec3f(71.0, 56.0, 47.0) / 255.0,
-                    vec3f(83.0, 69.0, 58.0) / 255.0, patch == 0);
+                    vec3f(83.0, 69.0, 58.0) / 255.0, paving == 0);
   let centreX = (r.x + r.y) * 0.5;
   let nearY = select(r.w, r.z, r.x < 0.0);
   let dy = abs(y - nearY);
@@ -610,9 +610,9 @@ fn taxiwayShade(x: f32, y: f32, distance: f32, r: vec4f) -> vec3f {
 }
 
 fn apronShade(x: f32, y: f32, distance: f32, r: vec4f) -> vec3f {
-  let patch = i32(floor((x + y) / 30.0)) & 1;
+  let paving = i32(floor((x + y) / 30.0)) & 1;
   let base = select(vec3f(71.0, 56.0, 47.0) / 255.0,
-                    vec3f(83.0, 69.0, 58.0) / 255.0, patch == 0);
+                    vec3f(83.0, 69.0, 58.0) / 255.0, paving == 0);
   let junctionY = select(r.w, r.z, r.w > 0.0);
   let junctionX = select(780.0, -28.0, r.x < 0.0);
   let width = r.y - r.x;
