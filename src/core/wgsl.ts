@@ -432,6 +432,14 @@ const ROAD_SPACING: f32 = 4096.0;
 const ROAD_LINE   : f32 = 2560.0;
 const RUN_NEAR: f32 = -250.0;  const RUN_FAR: f32 = 1450.0;
 const RUN_HALF: f32 = 15.0;
+// Taxiways/aprons (world.ts TAXIWAYS/APRONS): x0, x1, y0, y1.
+const TAXI_T = vec4f(-40.0, -16.0, 15.0, 95.0);
+const TAXI_M = vec4f(768.0, 792.0, -100.0, -15.0);
+const APRON_T = vec4f(-120.0, 80.0, 95.0, 185.0);
+const APRON_M = vec4f(700.0, 860.0, -185.0, -100.0);
+const TAXI_YELLOW = vec3f(232.0, 197.0, 71.0) / 255.0;
+const TAXI_EDGE = vec3f(225.0, 225.0, 210.0) / 255.0;
+const APRON_WHITE = vec3f(220.0, 224.0, 220.0) / 255.0;
 
 // The CPU version multiplies in f64 and truncates once with |0; for
 // the lattice ranges we feed it (|ix|,|iy| < 2^15) every product is
@@ -571,6 +579,63 @@ fn runwayShade(x: f32, y: f32, distance: f32) -> vec3f {
   return colour / 255.0;
 }
 
+fn pavedRectCoverage(p: vec2f, wU: f32, wV: f32, r: vec4f) -> f32 {
+  let u = min(wU, 300.0);
+  let v = min(wV, 300.0);
+  return intervalCoverage(p.x - u * 0.5, p.x + u * 0.5, r.x, r.y)
+       * intervalCoverage(p.y - v * 0.5, p.y + v * 0.5, r.z, r.w);
+}
+
+fn taxiwayShade(x: f32, y: f32, distance: f32, r: vec4f) -> vec3f {
+  let patch = i32(floor((x + y) / 30.0)) & 1;
+  let base = select(vec3f(71.0, 56.0, 47.0) / 255.0,
+                    vec3f(83.0, 69.0, 58.0) / 255.0, patch == 0);
+  let centreX = (r.x + r.y) * 0.5;
+  let nearY = select(r.w, r.z, r.x < 0.0);
+  let dy = abs(y - nearY);
+  var col = base;
+  if (abs(x - centreX) <= 0.45) {
+    col = TAXI_YELLOW;
+  } else if (abs(x - (r.x + 0.6)) <= 0.3
+      || abs(x - (r.y - 0.6)) <= 0.3) {
+    col = TAXI_EDGE;
+  } else if ((dy >= 8.0 && dy <= 9.2) || (dy >= 11.0 && dy <= 12.2)) {
+    col = TAXI_YELLOW;
+  }
+  let ds = rangeDist(distance);
+  var paint = (2000.0 - ds) / 1000.0;
+  paint = select(paint, 0.0, ds >= 2000.0);
+  paint = select(paint, 1.0, ds <= 1000.0);
+  return mix(base, col, paint);
+}
+
+fn apronShade(x: f32, y: f32, distance: f32, r: vec4f) -> vec3f {
+  let patch = i32(floor((x + y) / 30.0)) & 1;
+  let base = select(vec3f(71.0, 56.0, 47.0) / 255.0,
+                    vec3f(83.0, 69.0, 58.0) / 255.0, patch == 0);
+  let junctionY = select(r.w, r.z, r.w > 0.0);
+  let junctionX = select(780.0, -28.0, r.x < 0.0);
+  let width = r.y - r.x;
+  let inY = y >= r.z + 10.0 && y <= r.w - 10.0;
+  let stand0 = r.x + width * 0.25;
+  let stand1 = r.x + width * 0.75;
+  let bay0 = r.x + width * 0.375;
+  let bay1 = r.x + width * 0.625;
+  var col = base;
+  if (abs(x - junctionX) <= 0.45 && abs(y - junctionY) <= 25.0) {
+    col = TAXI_YELLOW;
+  } else if (inY && (abs(x - stand0) <= 0.3 || abs(x - stand1) <= 0.3)) {
+    col = APRON_WHITE;
+  } else if (inY && (abs(x - bay0) <= 0.25 || abs(x - bay1) <= 0.25)) {
+    col = TAXI_YELLOW;
+  }
+  let ds = rangeDist(distance);
+  var paint = (2000.0 - ds) / 1000.0;
+  paint = select(paint, 0.0, ds >= 2000.0);
+  paint = select(paint, 1.0, ds <= 1000.0);
+  return mix(base, col, paint);
+}
+
 // The smooth terrain colour: sample the continuous biome weights
 // (water, dry, rocky, forest; grass = remainder), blend the palettes,
 // then paint roads/runway on top. This is the smooth colour law shared
@@ -638,6 +703,23 @@ fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
       road = mix(road, ROAD_DASH, paint);
     }
     colour = mix(colour, road, cov);
+  }
+  // Taxiways and aprons: tarmac/markings before the runway slab.
+  let covTT = pavedRectCoverage(p, wU, wV, TAXI_T);
+  if (covTT > 0.0) {
+    colour = mix(colour, taxiwayShade(p.x, p.y, distance, TAXI_T), covTT);
+  }
+  let covTM = pavedRectCoverage(p, wU, wV, TAXI_M);
+  if (covTM > 0.0) {
+    colour = mix(colour, taxiwayShade(p.x, p.y, distance, TAXI_M), covTM);
+  }
+  let covAT = pavedRectCoverage(p, wU, wV, APRON_T);
+  if (covAT > 0.0) {
+    colour = mix(colour, apronShade(p.x, p.y, distance, APRON_T), covAT);
+  }
+  let covAM = pavedRectCoverage(p, wU, wV, APRON_M);
+  if (covAM > 0.0) {
+    colour = mix(colour, apronShade(p.x, p.y, distance, APRON_M), covAM);
   }
   // the runway slab: painted over everything, soft edges by coverage
   let covR = intervalCoverage(p.x - min(wU, 300.0) * 0.5,
