@@ -52,10 +52,39 @@ fn biomeAt(p : vec2f) -> u32 {
   return textureLoad(biomeTex, vec2<i32>(bx, by), 0).r;
 }
 
-// nothing plants on the airfield's clear zone or the roads (land.ts
-// Flora.excluded — the same numbers)
+// any paved surface: runway, both taxiways, both aprons (world.ts)
+fn onPaved(p : vec2f) -> bool {
+  if (p.x >= RUN_NEAR && p.x <= RUN_FAR && abs(p.y) <= RUN_HALF) {
+    return true;
+  }
+  if (p.x >= TAXI_T.x && p.x <= TAXI_T.y
+      && p.y >= TAXI_T.z && p.y <= TAXI_T.w) {
+    return true;
+  }
+  if (p.x >= TAXI_M.x && p.x <= TAXI_M.y
+      && p.y >= TAXI_M.z && p.y <= TAXI_M.w) {
+    return true;
+  }
+  if (p.x >= APRON_T.x && p.x <= APRON_T.y
+      && p.y >= APRON_T.z && p.y <= APRON_T.w) {
+    return true;
+  }
+  if (p.x >= APRON_M.x && p.x <= APRON_M.y
+      && p.y >= APRON_M.z && p.y <= APRON_M.w) {
+    return true;
+  }
+  return false;
+}
+
+// nothing plants on the airfield's clear ellipse, paved surfaces or
+// roads (land.ts Flora.excluded — the exact same numbers)
 fn excluded(x : f32, y : f32) -> bool {
-  if (x > -360.0 && x < 1560.0 && abs(y) < 125.0) {
+  let fx = (x - FIELD_CX) / FIELD_RX;
+  let fy = y / FIELD_RY;
+  if (fx * fx + fy * fy < FIELD_RIM) {
+    return true;
+  }
+  if (onPaved(vec2f(x, y))) {
     return true;
   }
   let d = roadDistances(vec2f(x, y));

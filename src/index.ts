@@ -29,6 +29,9 @@ export type { VertexChannel } from "./scene/vertices";
 export { QuadGeometry } from "./geometries/quad";
 export { BoxGeometry } from "./geometries/box";
 export { ConeGeometry } from "./geometries/cone";
+export { GableGeometry } from "./geometries/gable";
+export { StructureClump, STRUCTURE_MAX } from "./kernels/structures";
+export type { StructureInstance } from "./kernels/structures";
 export { BUF, STAGE, TEXU } from "./types";
 export type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCanvasContext,

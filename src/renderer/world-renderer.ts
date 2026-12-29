@@ -9,6 +9,7 @@
 import type { ViewCamera } from "../scene/camera";
 import type { RenderFeatures } from "./features";
 import type { TimeOfDay } from "./time-of-day";
+import type { StructureInstance } from "../kernels/structures";
 
 /** THE CRASH FLOOR'S GATE (metres above the terrain): the sky goes
  *  black below −15° only when the camera is this low — the crashed
@@ -41,6 +42,10 @@ export interface WorldRenderer {
   /** Dynamic aircraft spot lights that illuminate terrain texels in the
    *  fragment shader (landing/taxi headlights). */
   setAircraftLights(lights: readonly AircraftSpotLight[]): void;
+
+  /** Solid built-world instances drawn depth-tested in the world pass
+   *  (tower, houses, floodlight poles). */
+  setStructures(instances: readonly StructureInstance[]): void;
 
   /** The render-range slider: scales high-detail terrain, texture-detail
    *  and haze distances. */

@@ -17,6 +17,7 @@ import { GpuDevice } from "../core/gpu-device";
 import { FrameRecord, GpuBuffer, KernelQueue } from "../core/kernel-queue";
 import { hash01v } from "../core/wgsl";
 import { FloraClump } from "../kernels/flora-instances";
+import { StructureClump, type StructureInstance } from "../kernels/structures";
 import { TerrainClump } from "../kernels/terrain-quads";
 import { TILE_PX, TileIndexMap } from "../kernels/tile-index";
 import type { ViewCamera } from "../scene/camera";
@@ -47,6 +48,15 @@ const K = 24000.0;
 const HDR_FORMAT = "rgba16float";
 /** Glare is rendered 20 dB brighter than the scene's HDR exposure. */
 const GLARE_BOOST = 10 ** (20 / 20);
+
+/** Log a renderer validation/creation failure without assuming DOM libs
+ *  (the Node harness has no console in its ambient types). */
+function logRendererError(message: string, detail: unknown): void {
+  const sink = (globalThis as {
+    console?: { error?: (...args: unknown[]) => void };
+  }).console;
+  sink?.error?.(message, detail);
+}
 
 /** The world data the renderer uploads: the land-use plan's height
  *  and biome channels (land.ts owns their generation — the pipeline
@@ -164,6 +174,8 @@ export class GpuWorldRenderer implements WorldRenderer {
   private readonly scene = new Scene();
   private readonly tiles: TileIndexMap;
   private readonly terrain: TerrainClump;
+  private readonly structures: StructureClump;
+  private structureInstances: readonly StructureInstance[] = [];
   private readonly frameUniform: GpuBuffer;
   private readonly sun = Light.sun();
   private depthTexture: WgpuTexture | null = null;
@@ -324,6 +336,9 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.terrain = new TerrainClump(gpu, HDR_FORMAT, group0,
                                     group0Layout, this.tiles);
     this.scene.addClump(this.terrain);
+    this.structures = new StructureClump(gpu, HDR_FORMAT, group0,
+                                        group0Layout);
+    this.scene.addClump(this.structures);
     this.scene.addClump(
       new FloraClump(gpu, HDR_FORMAT, group0, group0Layout, this.tiles));
   }
@@ -350,15 +365,45 @@ export class GpuWorldRenderer implements WorldRenderer {
     if (context === null) {
       return null;
     }
-    const format = gpu.canvasFormat;
-    context.configure({ device: gpu.device, format,
-                        alphaMode: "opaque" });
-    const renderer = new GpuWorldRenderer(gpu, canvas, context, format,
-                                          world);
-    gpu.onLost(() => {
-      renderer.lost = true;               // ready flips: CPU fallback
-    });
-    return renderer;
+    const device = gpu.device;
+    const scoped = typeof device.pushErrorScope === "function"
+      && typeof device.popErrorScope === "function";
+    if (scoped) {
+      device.pushErrorScope!("validation");
+    }
+    const popValidation = async (): Promise<unknown> => {
+      if (!scoped) {
+        return null;
+      }
+      try {
+        return await device.popErrorScope!();
+      } catch {
+        return null;
+      }
+    };
+    try {
+      const format = gpu.canvasFormat;
+      context.configure({ device, format, alphaMode: "opaque" });
+      const renderer = new GpuWorldRenderer(gpu, canvas, context, format,
+                                            world);
+      const validationError = await popValidation();
+      if (validationError !== null && validationError !== undefined) {
+        logRendererError(
+          "GpuWorldRenderer: WebGPU validation error; falling back to CPU",
+          validationError);
+        return null;
+      }
+      gpu.onLost(() => {
+        renderer.lost = true;               // ready flips: CPU fallback
+      });
+      return renderer;
+    } catch (error) {
+      await popValidation();
+      logRendererError(
+        "GpuWorldRenderer: renderer creation failed; falling back to CPU",
+        error);
+      return null;
+    }
   }
 
   get ready(): boolean {
@@ -401,6 +446,10 @@ export class GpuWorldRenderer implements WorldRenderer {
 
   setAircraftLights(lights: readonly AircraftSpotLight[]): void {
     this.aircraftLights = lights;
+  }
+
+  setStructures(instances: readonly StructureInstance[]): void {
+    this.structureInstances = instances;
   }
 
   setFlare(mode: number): void {
@@ -486,6 +535,7 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.record.setFlareCenter(this.flareCenter ?? this.mood.sunDir);
     this.record.setViewCenter(cxFb, cyFb);
     this.record.setAircraftLights(this.aircraftLights);
+    this.structures.setInstances(this.structureInstances);
     this.gpu.queue.writeBuffer(this.frameUniform.raw, 0,
                                this.record.data);
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,

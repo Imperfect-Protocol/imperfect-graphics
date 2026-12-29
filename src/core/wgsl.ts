@@ -468,6 +468,12 @@ const ROAD_SPACING: f32 = 4096.0;
 const ROAD_LINE   : f32 = 2560.0;
 const RUN_NEAR: f32 = -250.0;  const RUN_FAR: f32 = 1450.0;
 const RUN_HALF: f32 = 15.0;
+// The airfield carve (world.ts AIRFIELD / land.ts FIELD): the ellipse
+// cleared of flora. The rim matches FIELD.rim = 4 (semi-axes 2x).
+const FIELD_CX: f32 = 600.0;
+const FIELD_RX: f32 = 1050.0;
+const FIELD_RY: f32 = 420.0;
+const FIELD_RIM: f32 = 4.0;
 // Taxiways/aprons (world.ts TAXIWAYS/APRONS): x0, x1, y0, y1.
 const TAXI_T = vec4f(-40.0, -16.0, 15.0, 95.0);
 const TAXI_M = vec4f(768.0, 792.0, -100.0, -15.0);

@@ -100,6 +100,10 @@ export interface WgpuDevice {
     entries: WgpuBindGroupEntry[];
   }): WgpuBindGroup;
   createCommandEncoder(): WgpuCommandEncoder;
+  /** Optional WebGPU validation scopes (browsers implement these; the
+   *  structural harness omits them). */
+  pushErrorScope?(filter: "validation" | "internal" | "out-of-memory"): void;
+  popErrorScope?(): Promise<{ readonly message?: string } | null>;
   destroy(): void;
 }
 
