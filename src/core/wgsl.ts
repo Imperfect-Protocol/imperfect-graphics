@@ -410,6 +410,21 @@ const PALETTE_STOPS = array<vec4f, 35>(
   vec4f(121.0, 135.0, 29.0, 0.037),
 );
 
+// Frequency-weighted mean colour of every stop in a palette
+// (texture-palettes.ts paletteMean). Distant terrain blends toward this
+// mean rather than one endpoint colour.
+fn paletteMean(palette: i32) -> vec3f {
+  let base = palette * 5;
+  var sum = vec3f(0.0);
+  var total = 0.0;
+  for (var i = 0; i < 5; i++) {
+    let stop = PALETTE_STOPS[base + i];
+    sum += stop.xyz * stop.w;
+    total += stop.w;
+  }
+  return sum / max(total, 1e-6) / 255.0;
+}
+
 // Weighted palette sample: stops sit at cumulative frequency midpoints,
 // with smooth interpolation between neighbours (ground.ts samplePalette).
 fn weightedPalette(palette: i32, t: f32) -> vec3f {
@@ -444,14 +459,22 @@ fn colourPick(p: vec2f, biome: i32) -> f32 {
 }
 
 fn biomeColour(p: vec2f, biome: i32, dist: f32) -> vec3f {
-  // Noise strength: 100% under 200 m, 0% beyond 2 km (bright colour).
-  let strength = clamp((2000.0 - rangeDist(dist)) / 1800.0, 0.0, 1.0);
-  let t = mix(1.0, colourPick(p, biome), strength);
-  let col = weightedPalette(biome, t);
+  // Fast exponential approximation over base rangeDist 200 -> 2000 m
+  // (world 480 -> 4800 m at render range 2.4x): 3 linear segments
+  // 1.0 -> 0.335 -> 0.090 -> 0.0, no exp() per pixel.
+  let s = clamp((rangeDist(dist) - 200.0) / 600.0, 0.0, 3.0);
+  let strength = select(
+    select(mix(0.090, 0.0, s - 2.0),
+           mix(0.335, 0.090, s - 1.0), s < 2.0),
+    mix(1.0, 0.335, s), s < 1.0);
+  let pick = colourPick(p, biome);
+  let col = mix(paletteMean(biome), weightedPalette(biome, pick), strength);
   // Forest texture mixes the forest palette with the tree canopy palette
-  // at the tree coverage fraction (~0.35 from the 3x forest planting).
+  // at the tree coverage fraction (~0.35 from the 3x forest planting);
+  // the same 35% mix applies to both the picked and mean colours.
   if (biome == 3) {
-    return mix(col, weightedPalette(6, t), 0.35);
+    let tree = mix(paletteMean(6), weightedPalette(6, pick), strength);
+    return mix(col, tree, 0.35);
   }
   return col;
 }
