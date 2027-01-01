@@ -38,6 +38,7 @@ struct Frame {
   headlight1Pos : vec4f,
   headlight1Dir : vec4f,
   headlight1Cone : vec4f,
+  hexTerrain : vec4f,   // x = 1 near-field hex supersampling enabled
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 
@@ -535,6 +536,9 @@ const ROT_HALF : f32 = 384.0;
 const ROT_PERIOD : f32 = 12288.0;
 
 fn hexNearWeight(p : vec2f) -> f32 {
+  if (frame.hexTerrain.x < 0.5) {
+    return 0.0;
+  }
   let d = length(p - frame.camPos.xy);
   return 1.0 - smoothstep(HEX_NEAR_RADIUS_M, HEX_FAR_FADE_M, d);
 }

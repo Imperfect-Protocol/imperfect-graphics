@@ -595,6 +595,7 @@ export class GpuWorldRenderer implements WorldRenderer {
       this.features.sunShadows ? 1 : 0,
       this.terrain.shadowBlendFactor,
     ]);
+    this.record.setHexTerrain(this.features.hexTerrain);
     this.record.setZenith(this.mood.zenith, this.mood.discSize);
     this.record.setFog(this.mood.fog, this.mood.brightness);
     this.record.setSunTint(this.mood.disc, this.mood.ambient);

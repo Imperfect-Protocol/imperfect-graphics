@@ -56,7 +56,7 @@ export class GpuBuffer {
  *  the four time-of-day rows (zenith+disc size, fog+brightness, sun
  *  tint+ambient, extras — render range, iris exposure and crash gate). */
 export class FrameRecord {
-  static readonly BYTES = 464;
+  static readonly BYTES = 480;
   private readonly words = new Float32Array(FrameRecord.BYTES / 4);
 
   /** The VP matrix (column-major, WGSL mat4x4f). */
@@ -275,6 +275,15 @@ export class FrameRecord {
       this.words[base + 10] = 0;
       this.words[base + 11] = 0;
     }
+  }
+
+  /** T43 hexagonal near-field terrain flag (x = 1 enabled, 0 disabled). */
+  setHexTerrain(enabled: boolean): void {
+    const o = 116;
+    this.words[o] = enabled ? 1 : 0;
+    this.words[o + 1] = 0;
+    this.words[o + 2] = 0;
+    this.words[o + 3] = 0;
   }
 
   get data(): Float32Array {

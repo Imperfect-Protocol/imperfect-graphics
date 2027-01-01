@@ -13,6 +13,8 @@ export interface RenderFeatures {
   haze: boolean;
   /** Hill shadows via the corner-ray field (off; plan phase 3). */
   sunShadows: boolean;
+  /** T43 three-orientation near-field terrain supersampling (on by default). */
+  hexTerrain: boolean;
 }
 
 export const DEFAULT_FEATURES: RenderFeatures = {
@@ -20,4 +22,5 @@ export const DEFAULT_FEATURES: RenderFeatures = {
   glare: true,
   haze: true,
   sunShadows: false,
+  hexTerrain: true,
 };
