@@ -70,6 +70,15 @@ export interface WorldTextures {
   bogs: Uint8Array;
   /** 512² R8 normalized water depth (0 shallow, 1 deep). */
   depths: Uint8Array;
+  /** T43 near-field copies evaluated on 60°/120° rotated lattices. */
+  smooth60: Uint8Array;
+  smooth120: Uint8Array;
+  bogs60: Uint8Array;
+  bogs120: Uint8Array;
+  depths60: Uint8Array;
+  depths120: Uint8Array;
+  heights60: Float32Array;
+  heights120: Float32Array;
 }
 
 /** Periodic value noise for the variation texture — land.ts's vnoise
@@ -246,6 +255,54 @@ export class GpuWorldRenderer implements WorldRenderer {
       usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
     });
     this.upload(depthTexture, world.depths, 512, 512, 512);
+    const height60Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "r32float",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(height60Texture, world.heights60, 768 * 4, 768, 768);
+    const height120Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "r32float",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(height120Texture, world.heights120, 768 * 4, 768, 768);
+    const smooth60Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "rgba8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(smooth60Texture, world.smooth60, 768 * 4, 768, 768);
+    const smooth120Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "rgba8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(smooth120Texture, world.smooth120, 768 * 4, 768, 768);
+    const bog60Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(bog60Texture, world.bogs60, 768, 768, 768);
+    const bog120Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(bog120Texture, world.bogs120, 768, 768, 768);
+    const depth60Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(depth60Texture, world.depths60, 768, 768, 768);
+    const depth120Texture = dev.createTexture({
+      size: { width: 768, height: 768 },
+      format: "r8unorm",
+      usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
+    });
+    this.upload(depth120Texture, world.depths120, 768, 768, 768);
     const noiseTexture = dev.createTexture({
       size: { width: 256, height: 256 },
       format: "rgba8unorm",
@@ -272,6 +329,22 @@ export class GpuWorldRenderer implements WorldRenderer {
           texture: { sampleType: "float" } },
         { binding: 7, visibility: allStages,
           texture: { sampleType: "float" } },
+        { binding: 8, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 9, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 10, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 11, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 12, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 13, visibility: allStages,
+          texture: { sampleType: "float" } },
+        { binding: 14, visibility: allStages,
+          texture: { sampleType: "unfilterable-float" } },
+        { binding: 15, visibility: allStages,
+          texture: { sampleType: "unfilterable-float" } },
       ],
     });
     const group0 = dev.createBindGroup({
@@ -289,6 +362,14 @@ export class GpuWorldRenderer implements WorldRenderer {
         { binding: 5, resource: smoothTexture.createView() },
         { binding: 6, resource: depthTexture.createView() },
         { binding: 7, resource: bogTexture.createView() },
+        { binding: 8, resource: smooth60Texture.createView() },
+        { binding: 9, resource: smooth120Texture.createView() },
+        { binding: 10, resource: bog60Texture.createView() },
+        { binding: 11, resource: bog120Texture.createView() },
+        { binding: 12, resource: depth60Texture.createView() },
+        { binding: 13, resource: depth120Texture.createView() },
+        { binding: 14, resource: height60Texture.createView() },
+        { binding: 15, resource: height120Texture.createView() },
       ],
     });
 

@@ -101,6 +101,14 @@ fn hazeDist(d : f32) -> f32 {
 @group(0) @binding(5) var smoothTex : texture_2d<f32>;
 @group(0) @binding(6) var depthTex : texture_2d<f32>;
 @group(0) @binding(7) var bogTex : texture_2d<f32>;
+@group(0) @binding(8) var smooth60Tex : texture_2d<f32>;
+@group(0) @binding(9) var smooth120Tex : texture_2d<f32>;
+@group(0) @binding(10) var bog60Tex : texture_2d<f32>;
+@group(0) @binding(11) var bog120Tex : texture_2d<f32>;
+@group(0) @binding(12) var depth60Tex : texture_2d<f32>;
+@group(0) @binding(13) var depth120Tex : texture_2d<f32>;
+@group(0) @binding(14) var height60Tex : texture_2d<f32>;
+@group(0) @binding(15) var height120Tex : texture_2d<f32>;
 
 // The windshield pane projection: front is the exact flat pinhole; side
 // panes map the eye's horizontal angle to x (vertical stays flat
@@ -517,6 +525,81 @@ fn hash01v(ix: i32, iy: i32, salt: i32) -> f32 {
   return f32(h) / 4294967296.0;
 }
 
+// T43 hexagonal near-field supersampling: three orientations of the
+// same continuous field (0°/60°/120°) crossfade to the 0° map beyond the
+// near field. Weights: 0° = 1 - 2n/3, 60° = n/3, 120° = n/3.
+const HEX_NEAR_RADIUS_M : f32 = 960.0;
+const HEX_FAR_FADE_M : f32 = 1280.0;
+const ROT_TEX : i32 = 768;
+const ROT_HALF : f32 = 384.0;
+const ROT_PERIOD : f32 = 12288.0;
+
+fn hexNearWeight(p : vec2f) -> f32 {
+  let d = length(p - frame.camPos.xy);
+  return 1.0 - smoothstep(HEX_NEAR_RADIUS_M, HEX_FAR_FADE_M, d);
+}
+
+fn hexWrapWorld(p : vec2f) -> vec2f {
+  return p - PERIOD * floor(p / PERIOD + vec2f(0.5));
+}
+
+fn hexRotLocal(p : vec2f, angle : f32) -> vec2f {
+  let c = cos(angle);
+  let s = sin(angle);
+  return vec2f(c * p.x + s * p.y, -s * p.x + c * p.y);
+}
+
+fn hexSampleSmooth(p : vec2f) -> vec4f {
+  let base = textureSampleLevel(smoothTex, noiseSamp, p / PERIOD, 0.0);
+  let n = hexNearWeight(p);
+  if (n <= 0.0) {
+    return base;
+  }
+  let pw = hexWrapWorld(p);
+  let p60 = hexRotLocal(pw, 1.0471975512);
+  let p120 = hexRotLocal(pw, 2.0943951024);
+  let s60 = textureSampleLevel(smooth60Tex, noiseSamp,
+    p60 / ROT_PERIOD + vec2f(0.5), 0.0);
+  let s120 = textureSampleLevel(smooth120Tex, noiseSamp,
+    p120 / ROT_PERIOD + vec2f(0.5), 0.0);
+  let w0 = 1.0 - 2.0 * n / 3.0;
+  return base * w0 + (s60 + s120) * (n / 3.0);
+}
+
+fn hexSampleBog(p : vec2f) -> f32 {
+  let base = textureSampleLevel(bogTex, noiseSamp, p / PERIOD, 0.0).r;
+  let n = hexNearWeight(p);
+  if (n <= 0.0) {
+    return base;
+  }
+  let pw = hexWrapWorld(p);
+  let p60 = hexRotLocal(pw, 1.0471975512);
+  let p120 = hexRotLocal(pw, 2.0943951024);
+  let b60 = textureSampleLevel(bog60Tex, noiseSamp,
+    p60 / ROT_PERIOD + vec2f(0.5), 0.0).r;
+  let b120 = textureSampleLevel(bog120Tex, noiseSamp,
+    p120 / ROT_PERIOD + vec2f(0.5), 0.0).r;
+  let w0 = 1.0 - 2.0 * n / 3.0;
+  return base * w0 + (b60 + b120) * (n / 3.0);
+}
+
+fn hexSampleDepth(p : vec2f) -> f32 {
+  let base = textureSampleLevel(depthTex, noiseSamp, p / PERIOD, 0.0).r;
+  let n = hexNearWeight(p);
+  if (n <= 0.0) {
+    return base;
+  }
+  let pw = hexWrapWorld(p);
+  let p60 = hexRotLocal(pw, 1.0471975512);
+  let p120 = hexRotLocal(pw, 2.0943951024);
+  let d60 = textureSampleLevel(depth60Tex, noiseSamp,
+    p60 / ROT_PERIOD + vec2f(0.5), 0.0).r;
+  let d120 = textureSampleLevel(depth120Tex, noiseSamp,
+    p120 / ROT_PERIOD + vec2f(0.5), 0.0).r;
+  let w0 = 1.0 - 2.0 * n / 3.0;
+  return base * w0 + (d60 + d120) * (n / 3.0);
+}
+
 // Smooth biome weights at a world point (water, dry, rocky, forest,
 // bog; grass is the remainder). Each weight wears an S-curve and is
 // renormalized so borders curve gently across texels instead of
@@ -530,8 +613,8 @@ struct SmoothWeights {
 };
 
 fn smoothWeightsAt(p : vec2f) -> SmoothWeights {
-  let raw = textureSampleLevel(smoothTex, noiseSamp, p / PERIOD, 0.0);
-  let bogRaw = textureSampleLevel(bogTex, noiseSamp, p / PERIOD, 0.0).r;
+  let raw = hexSampleSmooth(p);
+  let bogRaw = hexSampleBog(p);
   let w = vec4f(clamp(raw.x, 0.0, 1.0), clamp(raw.y, 0.0, 1.0),
                 clamp(raw.z, 0.0, 1.0), clamp(raw.w, 0.0, 1.0));
   // Water texels store the procedural underwater mud/bog mix in bogTex;
@@ -553,8 +636,7 @@ fn waterWeightAt(p : vec2f) -> f32 {
 
 // Normalized water depth at a world point (0 shallow, 1 deep).
 fn waterDepthAt(p : vec2f) -> f32 {
-  return clamp(textureSampleLevel(depthTex, noiseSamp, p / PERIOD, 0.0).r,
-               0.0, 1.0);
+  return clamp(hexSampleDepth(p), 0.0, 1.0);
 }
 
 // --- the terrain's height, hermite-interpolated (land.ts) -----------
@@ -562,7 +644,7 @@ fn waterDepthAt(p : vec2f) -> f32 {
 // texel-space - 0.5, floor, smoothstep weights, 2x2 bilinear, wrapped
 // by the mask (512 is a power of two). Terrain stays continuous through
 // the waterline; water is drawn on top where the terrain is at sea level.
-fn heightAt(p: vec2f) -> f32 {
+fn heightSampleFrom(tex : texture_2d<f32>, p : vec2f) -> f32 {
   let g = p / TEXEL - vec2f(0.5);
   let i = floor(g);
   let s = g - i;
@@ -572,13 +654,47 @@ fn heightAt(p: vec2f) -> f32 {
   let y0 = i32(i.y) & (TEX - 1);
   let x1 = (x0 + 1) & (TEX - 1);
   let y1 = (y0 + 1) & (TEX - 1);
-  let h00 = textureLoad(heightTex, vec2<i32>(x0, y0), 0).r;
-  let h10 = textureLoad(heightTex, vec2<i32>(x1, y0), 0).r;
-  let h01 = textureLoad(heightTex, vec2<i32>(x0, y1), 0).r;
-  let h11 = textureLoad(heightTex, vec2<i32>(x1, y1), 0).r;
+  let h00 = textureLoad(tex, vec2<i32>(x0, y0), 0).r;
+  let h10 = textureLoad(tex, vec2<i32>(x1, y0), 0).r;
+  let h01 = textureLoad(tex, vec2<i32>(x0, y1), 0).r;
+  let h11 = textureLoad(tex, vec2<i32>(x1, y1), 0).r;
   let a = h00 + (h10 - h00) * fx;
   let b = h01 + (h11 - h01) * fx;
   return a + (b - a) * fy;
+}
+
+fn heightSampleRotatedFrom(tex : texture_2d<f32>, l : vec2f) -> f32 {
+  let g = l / TEXEL + vec2f(ROT_HALF - 0.5);
+  let i = floor(g);
+  let s = g - i;
+  let fx = s.x * s.x * (3.0 - 2.0 * s.x);
+  let fy = s.y * s.y * (3.0 - 2.0 * s.y);
+  let x0 = clamp(i32(i.x), 0, ROT_TEX - 1);
+  let y0 = clamp(i32(i.y), 0, ROT_TEX - 1);
+  let x1 = clamp(i32(i.x) + 1, 0, ROT_TEX - 1);
+  let y1 = clamp(i32(i.y) + 1, 0, ROT_TEX - 1);
+  let h00 = textureLoad(tex, vec2<i32>(x0, y0), 0).r;
+  let h10 = textureLoad(tex, vec2<i32>(x1, y0), 0).r;
+  let h01 = textureLoad(tex, vec2<i32>(x0, y1), 0).r;
+  let h11 = textureLoad(tex, vec2<i32>(x1, y1), 0).r;
+  let a = h00 + (h10 - h00) * fx;
+  let b = h01 + (h11 - h01) * fx;
+  return a + (b - a) * fy;
+}
+
+fn heightAt(p: vec2f) -> f32 {
+  let base = heightSampleFrom(heightTex, p);
+  let n = hexNearWeight(p);
+  if (n <= 0.0) {
+    return base;
+  }
+  let pw = hexWrapWorld(p);
+  let p60 = hexRotLocal(pw, 1.0471975512);
+  let p120 = hexRotLocal(pw, 2.0943951024);
+  let h60 = heightSampleRotatedFrom(height60Tex, p60);
+  let h120 = heightSampleRotatedFrom(height120Tex, p120);
+  let w0 = 1.0 - 2.0 * n / 3.0;
+  return base * w0 + (h60 + h120) * (n / 3.0);
 }
 
 // the surface normal, central differences at one texel (land.ts)
@@ -721,9 +837,7 @@ fn smoothGroundColour(p : vec2f, wU : f32, wV : f32, distance : f32,
   let waterCol = waterColour(p, time, waterDepth, distance, fp);
   let mudBase = biomeColour(p, 1, distance);
   let bogBase = biomeColour(p, 5, distance);
-  let bottomMix = clamp(
-    textureSampleLevel(bogTex, noiseSamp, p / PERIOD, 0.0).r,
-    0.0, 1.0);
+  let bottomMix = clamp(hexSampleBog(p), 0.0, 1.0);
   let bottomCol = mix(mudBase, bogBase, bottomMix);
   let waterOpacity = clamp(waterDepth / 5.0, 0.0, 1.0);
   // The land under water is a procedural mud/bog terrain texture: water is
