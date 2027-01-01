@@ -38,7 +38,7 @@ struct Frame {
   headlight1Pos : vec4f,
   headlight1Dir : vec4f,
   headlight1Cone : vec4f,
-  hexTerrain : vec4f,   // x = 1 near-field hex supersampling enabled
+  hexTerrain : vec4f,   // x = near-field hex supersampling, y = erosion enabled
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 
@@ -110,6 +110,7 @@ fn hazeDist(d : f32) -> f32 {
 @group(0) @binding(13) var depth120Tex : texture_2d<f32>;
 @group(0) @binding(14) var height60Tex : texture_2d<f32>;
 @group(0) @binding(15) var height120Tex : texture_2d<f32>;
+@group(0) @binding(16) var<storage, read> erosionField : array<vec2f>;
 
 // The windshield pane projection: front is the exact flat pinhole; side
 // panes map the eye's horizontal angle to x (vertical stays flat
@@ -686,13 +687,40 @@ fn heightSampleRotatedFrom(tex : texture_2d<f32>, l : vec2f) -> f32 {
   return a + (b - a) * fy;
 }
 
+const EROSION_TEX : i32 = 128;
+const EROSION_TEXEL : f32 = 64.0;
+const EROSION_K : f32 = 3.0;
+
+fn erosionVectorAt(p : vec2f) -> vec2f {
+  let g = p / EROSION_TEXEL - vec2f(0.5);
+  let i = floor(g);
+  let s = g - i;
+  let x0 = ((i32(i.x) % EROSION_TEX) + EROSION_TEX) % EROSION_TEX;
+  let y0 = ((i32(i.y) % EROSION_TEX) + EROSION_TEX) % EROSION_TEX;
+  let x1 = (x0 + 1) % EROSION_TEX;
+  let y1 = (y0 + 1) % EROSION_TEX;
+  let a = erosionField[y0 * EROSION_TEX + x0]
+        + (erosionField[y0 * EROSION_TEX + x1]
+           - erosionField[y0 * EROSION_TEX + x0]) * s.x;
+  let b = erosionField[y1 * EROSION_TEX + x0]
+        + (erosionField[y1 * EROSION_TEX + x1]
+           - erosionField[y1 * EROSION_TEX + x0]) * s.x;
+  let v = a + (b - a) * s.y;
+  let len = length(v);
+  return select(vec2f(-1.0, 0.0), v / len, len > 1e-9);
+}
+
 fn heightAt(p: vec2f) -> f32 {
-  let base = heightSampleFrom(heightTex, p);
+  var q = p;
+  if (frame.hexTerrain.y > 0.5) {
+    q = p - EROSION_K * erosionVectorAt(p);
+  }
+  let base = heightSampleFrom(heightTex, q);
   let n = hexNearWeight(p);
   if (n <= 0.0) {
     return base;
   }
-  let pw = hexWrapWorld(p);
+  let pw = hexWrapWorld(q);
   let p60 = hexRotLocal(pw, 1.0471975512);
   let p120 = hexRotLocal(pw, 2.0943951024);
   let h60 = heightSampleRotatedFrom(height60Tex, p60);

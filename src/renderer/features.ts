@@ -15,6 +15,8 @@ export interface RenderFeatures {
   sunShadows: boolean;
   /** T43 three-orientation near-field terrain supersampling (on by default). */
   hexTerrain: boolean;
+  /** Secondary-heightmap sample-offset erosion (heightmap sampling). */
+  erosion: boolean;
 }
 
 export const DEFAULT_FEATURES: RenderFeatures = {
@@ -23,4 +25,5 @@ export const DEFAULT_FEATURES: RenderFeatures = {
   haze: true,
   sunShadows: false,
   hexTerrain: true,
+  erosion: true,
 };

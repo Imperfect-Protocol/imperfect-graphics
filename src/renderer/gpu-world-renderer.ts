@@ -79,6 +79,8 @@ export interface WorldTextures {
   depths120: Uint8Array;
   heights60: Float32Array;
   heights120: Float32Array;
+  /** 128×128 secondary vector field (vx, vy) interleaved. */
+  erosionMap: Float32Array;
 }
 
 /** Periodic value noise for the variation texture — land.ts's vnoise
@@ -213,6 +215,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private flareScale = 1.0;
   private flareCenter: readonly [number, number, number] | null = null;
   private aircraftLights: readonly AircraftSpotLight[] = [];
+  private readonly erosionBuffer: GpuBuffer;
 
   private constructor(private readonly gpu: GpuDevice,
                        private readonly canvas: WgpuCanvasElement,
@@ -267,6 +270,7 @@ export class GpuWorldRenderer implements WorldRenderer {
       usage: TEXU.TEXTURE_BINDING | TEXU.COPY_DST,
     });
     this.upload(height120Texture, world.heights120, 768 * 4, 768, 768);
+    this.erosionBuffer = GpuBuffer.seeded(gpu, world.erosionMap, BUF.STORAGE);
     const smooth60Texture = dev.createTexture({
       size: { width: 768, height: 768 },
       format: "rgba8unorm",
@@ -345,6 +349,8 @@ export class GpuWorldRenderer implements WorldRenderer {
           texture: { sampleType: "unfilterable-float" } },
         { binding: 15, visibility: allStages,
           texture: { sampleType: "unfilterable-float" } },
+        { binding: 16, visibility: allStages,
+          buffer: { type: "read-only-storage" } },
       ],
     });
     const group0 = dev.createBindGroup({
@@ -370,6 +376,7 @@ export class GpuWorldRenderer implements WorldRenderer {
         { binding: 13, resource: depth120Texture.createView() },
         { binding: 14, resource: height60Texture.createView() },
         { binding: 15, resource: height120Texture.createView() },
+        { binding: 16, resource: { buffer: this.erosionBuffer.raw } },
       ],
     });
 
@@ -596,6 +603,7 @@ export class GpuWorldRenderer implements WorldRenderer {
       this.terrain.shadowBlendFactor,
     ]);
     this.record.setHexTerrain(this.features.hexTerrain);
+    this.record.setErosion(this.features.erosion);
     this.record.setZenith(this.mood.zenith, this.mood.discSize);
     this.record.setFog(this.mood.fog, this.mood.brightness);
     this.record.setSunTint(this.mood.disc, this.mood.ambient);

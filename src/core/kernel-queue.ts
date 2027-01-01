@@ -286,6 +286,11 @@ export class FrameRecord {
     this.words[o + 3] = 0;
   }
 
+  /** Secondary-heightmap sample-offset erosion flag (hexTerrain.y). */
+  setErosion(enabled: boolean): void {
+    this.words[117] = enabled ? 1 : 0;
+  }
+
   get data(): Float32Array {
     return this.words;
   }
