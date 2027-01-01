@@ -687,9 +687,27 @@ fn heightSampleRotatedFrom(tex : texture_2d<f32>, l : vec2f) -> f32 {
   return a + (b - a) * fy;
 }
 
-const EROSION_TEX : i32 = 128;
-const EROSION_TEXEL : f32 = 64.0;
-const EROSION_K : f32 = 3.0;
+const EROSION_TEX : i32 = 256;
+const EROSION_TEXEL : f32 = 32.0;
+const EROSION_K : f32 = 24.0;   // two near-field terrain quads (2 * 12 m)
+const EROSION_SLOPE_MIN : f32 = 0.15;
+const EROSION_SLOPE_MAX : f32 = 0.55;
+const EROSION_LIFT_M : f32 = 2.0;
+
+fn erosionSteepnessAt(p : vec2f) -> f32 {
+  let hx = heightSampleFrom(heightTex, p + vec2f(TEXEL, 0.0))
+         - heightSampleFrom(heightTex, p - vec2f(TEXEL, 0.0));
+  let hy = heightSampleFrom(heightTex, p + vec2f(0.0, TEXEL))
+         - heightSampleFrom(heightTex, p - vec2f(0.0, TEXEL));
+  let slope = length(vec2f(hx, hy)) / (2.0 * TEXEL);
+  let t = clamp((slope - EROSION_SLOPE_MIN)
+    / (EROSION_SLOPE_MAX - EROSION_SLOPE_MIN), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+fn erosionLift(weight : f32) -> f32 {
+  return EROSION_LIFT_M * weight * weight;
+}
 
 fn erosionVectorAt(p : vec2f) -> vec2f {
   let g = p / EROSION_TEXEL - vec2f(0.5);
@@ -712,13 +730,17 @@ fn erosionVectorAt(p : vec2f) -> vec2f {
 
 fn heightAt(p: vec2f) -> f32 {
   var q = p;
+  var lift = 0.0;
   if (frame.hexTerrain.y > 0.5) {
-    q = p - EROSION_K * erosionVectorAt(p);
+    let weight = erosionSteepnessAt(p);
+    let k = EROSION_K * weight;
+    q = p - k * erosionVectorAt(p);
+    lift = erosionLift(weight);
   }
   let base = heightSampleFrom(heightTex, q);
   let n = hexNearWeight(p);
   if (n <= 0.0) {
-    return base;
+    return base + lift;
   }
   let pw = hexWrapWorld(q);
   let p60 = hexRotLocal(pw, 1.0471975512);
@@ -726,7 +748,7 @@ fn heightAt(p: vec2f) -> f32 {
   let h60 = heightSampleRotatedFrom(height60Tex, p60);
   let h120 = heightSampleRotatedFrom(height120Tex, p120);
   let w0 = 1.0 - 2.0 * n / 3.0;
-  return base * w0 + (h60 + h120) * (n / 3.0);
+  return base * w0 + (h60 + h120) * (n / 3.0) + lift;
 }
 
 // the surface normal, central differences at one texel (land.ts)
