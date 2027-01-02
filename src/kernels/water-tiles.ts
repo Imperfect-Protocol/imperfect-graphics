@@ -23,8 +23,8 @@ export const WATER_CELL_SIZE_M = WATER_TILE_SIZE_M / WATER_TILE_GRID;
 export const WATER_TILE_CELLS = WATER_TILE_GRID * WATER_TILE_GRID;
 export const WATER_MAX_GRID = 48;
 export const WATER_MAX_TILES = WATER_MAX_GRID * WATER_MAX_GRID;
-/** Water CFD Thread runs at 50 Hz; each fixed step covers 20 ms. */
-export const WATER_STEP_SECONDS = 0.02;
+/** Water CFD Thread default runs at 100 Hz; each fixed step covers 10 ms. */
+export const WATER_STEP_SECONDS = 0.01;
 export const WATER_SEED_AMP_M = 4.95;
 /** GPU/ring-buffer payload: vec4 header (originX, originY, cols, rows)
  *  followed by [height, normalX, normalY] per cell for up to
@@ -44,9 +44,12 @@ const WATER_STATIC_CACHE_MAX = 2048;
 const WAVE_G = 24.0;
 const WAVE_H = 24.0;
 const PUSH_ACCEL = 0.02;
+const POKE_RELAX = 0.04;
 const MAX_WAVE_HEIGHT = 9.0;
 const MAX_WAVE_VELOCITY = 18.0;
 const WATER_CELL_MIN = 0.002;
+/** Extra simulated water radius beyond the near-field edge (3 far cells). */
+export const WATER_SIM_EXTRA_M = 576.0;
 
 const DEG = Math.PI / 180;
 const TAU = Math.PI * 2;
@@ -54,6 +57,7 @@ const WAVE_ANGLES = [11, 23, 35, 47].map((a) => a * DEG);
 const WAVE_LENGTHS = [48, 72, 108, 156];
 const WAVE_WEIGHTS = [0.55, 0.32, 0.20, 0.12];
 const WAVE_OFFSETS = [5, 7, 11, 13];
+const WAVE_SPEEDS = [2.0, 3.0, 5.0, 7.0];
 
 export interface WaterTerrainData {
   readonly heights: Float32Array;
@@ -81,6 +85,9 @@ export interface StaticWaterTile {
   readonly seedVx: Float32Array;
   readonly seedVy: Float32Array;
   readonly impulse: Float32Array;
+  /** Procedural field that continuously pokes the simulation. */
+  readonly waveAmp: Float32Array;
+  readonly wavePhase: Float32Array;
 }
 
 interface WaterTileState {
@@ -135,6 +142,7 @@ export class WaterTileSimulation {
   private packGrid = new Float32Array(0);
   private accumulator = 0;
   private lastTime: number | null = null;
+  private simTime = 0;
 
   constructor(private readonly data: WaterTerrainData) {}
 
@@ -212,7 +220,9 @@ export class WaterTileSimulation {
    * Returns true when the active set or state changed (needs GPU upload).
    */
   update(camX: number, camY: number, nearHalf: number,
-         timeSeconds: number): boolean {
+         timeSeconds: number, stepSeconds: number = WATER_STEP_SECONDS): boolean {
+    const step = Number.isFinite(stepSeconds) && stepSeconds > 0
+      ? stepSeconds : WATER_STEP_SECONDS;
     const changed = this.updateActiveTiles(camX, camY, nearHalf);
     if (this.lastTime === null) {
       this.lastTime = timeSeconds;
@@ -229,9 +239,9 @@ export class WaterTileSimulation {
     this.accumulator += dt;
     let stepped = false;
     let steps = 0;
-    while (this.accumulator >= WATER_STEP_SECONDS && steps < 4) {
-      this.stepActive(WATER_STEP_SECONDS);
-      this.accumulator -= WATER_STEP_SECONDS;
+    while (this.accumulator >= step && steps < 4) {
+      this.stepActive(step);
+      this.accumulator -= step;
       steps += 1;
       stepped = true;
     }
@@ -362,7 +372,7 @@ export class WaterTileSimulation {
                             nearHalf: number): boolean {
     const snappedX = Math.floor(camX / 12.0) * 12.0;
     const snappedY = Math.floor(camY / 12.0) * 12.0;
-    const limit = nearHalf + 192.0;
+    const limit = nearHalf + WATER_SIM_EXTRA_M;
     const minTx = Math.floor((snappedX - limit) / WATER_TILE_SIZE_M);
     const maxTx = Math.floor((snappedX + limit) / WATER_TILE_SIZE_M);
     const minTy = Math.floor((snappedY - limit) / WATER_TILE_SIZE_M);
@@ -418,6 +428,8 @@ export class WaterTileSimulation {
     const seedVx = new Float32Array(count);
     const seedVy = new Float32Array(count);
     const impulse = new Float32Array(count);
+    const waveAmp = new Float32Array(count);
+    const wavePhase = new Float32Array(count * WAVE_ANGLES.length);
     const cell = WATER_CELL_SIZE_M;
     let hasWater = false;
 
@@ -458,6 +470,7 @@ export class WaterTileSimulation {
         shoal[i] = 1.0 + 1.5 * c;
         const amp = WATER_SEED_AMP_M * water
           * (0.35 + 0.65 * depthFactor) + 1.1 * c;
+        waveAmp[i] = amp;
         let h = 0.0;
         let vx = 0.0;
         let vy = 0.0;
@@ -467,6 +480,7 @@ export class WaterTileSimulation {
           const dx = Math.cos(angle) * k;
           const dy = Math.sin(angle) * k;
           const phase = wx * dx + wy * dy + WAVE_OFFSETS[w]!;
+          wavePhase[i * WAVE_ANGLES.length + w] = phase;
           const weight = WAVE_WEIGHTS[w]!;
           h += weight * Math.sin(phase);
           vx += weight * Math.cos(phase) * dx;
@@ -485,7 +499,7 @@ export class WaterTileSimulation {
     }
     return {
       tx, ty, waterMask, pushX, pushY, normalX, normalY, contact,
-      damping, shoal, seedH, seedVx, seedVy, impulse,
+      damping, shoal, seedH, seedVx, seedVy, impulse, waveAmp, wavePhase,
     };
   }
 
@@ -570,6 +584,7 @@ export class WaterTileSimulation {
         || this.gridRows === 0) {
       return;
     }
+    this.simTime += dt;
     const cols = this.gridCols;
     const rows = this.gridRows;
     const cellsPerTile = WATER_TILE_CELLS * 4;
@@ -626,6 +641,15 @@ export class WaterTileSimulation {
           const div = (vxR - vxL + vyU - vyD) * inv2Cell;
           let nh = h - WAVE_H * div * dt;
           nh *= Math.min(1.0, damp + 0.02);
+          const amp = field.waveAmp[i]!;
+          let targetH = 0.0;
+          for (let w = 0; w < WAVE_ANGLES.length; w++) {
+            const phase = field.wavePhase[i * WAVE_ANGLES.length + w]!
+              + this.simTime * WAVE_SPEEDS[w]!;
+            targetH += WAVE_WEIGHTS[w]! * Math.sin(phase);
+          }
+          targetH *= amp;
+          nh += (targetH - h) * POKE_RELAX;
           nh = Math.max(-MAX_WAVE_HEIGHT,
             Math.min(MAX_WAVE_HEIGHT, nh));
           next[base + si] = nh;
