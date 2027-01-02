@@ -17,9 +17,11 @@ import { GpuDevice } from "../core/gpu-device";
 import { FrameRecord, GpuBuffer, KernelQueue } from "../core/kernel-queue";
 import { hash01v } from "../core/wgsl";
 import { FloraClump } from "../kernels/flora-instances";
+import type { FloraDetailBuffers } from "../kernels/flora-detail";
 import { StructureClump, type StructureInstance } from "../kernels/structures";
 import { TerrainClump } from "../kernels/terrain-quads";
 import { TILE_PX, TileIndexMap } from "../kernels/tile-index";
+import { WATER_MAP_PAYLOAD_BYTES } from "../kernels/water-tiles";
 import type { ViewCamera } from "../scene/camera";
 import { Light } from "../scene/light";
 import { Scene } from "../scene/scene";
@@ -48,6 +50,8 @@ const K = 24000.0;
 const HDR_FORMAT = "rgba16float";
 /** Glare is rendered 20 dB brighter than the scene's HDR exposure. */
 const GLARE_BOOST = 10 ** (20 / 20);
+/** Zeroed water-map header: disables the CFD contribution (analytic only). */
+const ZERO_WATER_HEADER = new Float32Array(4);
 
 /** Log a renderer validation/creation failure without assuming DOM libs
  *  (the Node harness has no console in its ambient types). */
@@ -223,6 +227,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private flareCenter: readonly [number, number, number] | null = null;
   private aircraftLights: readonly AircraftSpotLight[] = [];
   private readonly erosionBuffer: GpuBuffer;
+  private readonly waterTileBuffer: GpuBuffer;
 
   private constructor(private readonly gpu: GpuDevice,
                        private readonly canvas: WgpuCanvasElement,
@@ -232,6 +237,8 @@ export class GpuWorldRenderer implements WorldRenderer {
     const dev = gpu.device;
     this.frameUniform = GpuBuffer.create(gpu, FrameRecord.BYTES,
                                          BUF.UNIFORM | BUF.COPY_DST);
+    this.waterTileBuffer = GpuBuffer.create(gpu, WATER_MAP_PAYLOAD_BYTES,
+      BUF.STORAGE | BUF.COPY_DST);
 
     // --- the world's three textures, uploaded once -------------------
     const allStages = STAGE.VERTEX | STAGE.FRAGMENT | STAGE.COMPUTE;
@@ -336,7 +343,7 @@ export class GpuWorldRenderer implements WorldRenderer {
           sampler: { type: "filtering" } },
         { binding: 5, visibility: allStages,
           texture: { sampleType: "float" } },
-        { binding: 6, visibility: STAGE.FRAGMENT,
+        { binding: 6, visibility: allStages,
           texture: { sampleType: "float" } },
         { binding: 7, visibility: allStages,
           texture: { sampleType: "float" } },
@@ -357,6 +364,8 @@ export class GpuWorldRenderer implements WorldRenderer {
         { binding: 15, visibility: allStages,
           texture: { sampleType: "unfilterable-float" } },
         { binding: 16, visibility: allStages,
+          buffer: { type: "read-only-storage" } },
+        { binding: 17, visibility: allStages,
           buffer: { type: "read-only-storage" } },
       ],
     });
@@ -384,6 +393,7 @@ export class GpuWorldRenderer implements WorldRenderer {
         { binding: 14, resource: height60Texture.createView() },
         { binding: 15, resource: height120Texture.createView() },
         { binding: 16, resource: { buffer: this.erosionBuffer.raw } },
+        { binding: 17, resource: { buffer: this.waterTileBuffer.raw } },
       ],
     });
 
@@ -517,6 +527,22 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.features = { ...features };
   }
 
+  /** Upload the next water heightmap published by the Water CFD Thread ring. */
+  setWaterMap(map: Float32Array): void {
+    if (!this.ready || map.byteLength > WATER_MAP_PAYLOAD_BYTES) {
+      return;
+    }
+    this.gpu.queue.writeBuffer(this.waterTileBuffer.raw, 0, map);
+  }
+
+  /** Clear the CFD water map so only the procedural water renders. */
+  clearWaterMap(): void {
+    if (!this.ready) {
+      return;
+    }
+    this.gpu.queue.writeBuffer(this.waterTileBuffer.raw, 0, ZERO_WATER_HEADER);
+  }
+
   /** The time-of-day dropdown: the mood the uniform carries. */
   setTimeOfDay(tod: TimeOfDay): void {
     this.mood = SKY_MOODS[tod];
@@ -546,6 +572,12 @@ export class GpuWorldRenderer implements WorldRenderer {
 
   setStructures(instances: readonly StructureInstance[]): void {
     this.structureInstances = instances;
+  }
+
+  /** Worker-generated near-field L-system detail buffers (null falls back
+   *  to the local CPU generator). */
+  setFloraDetail(buffers: FloraDetailBuffers | null): void {
+    this.flora.setFloraDetail(buffers);
   }
 
   setFlare(mode: number): void {

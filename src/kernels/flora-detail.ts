@@ -51,6 +51,23 @@ export interface FloraDetailFrame {
   readonly rocks: readonly RockDetailInstance[];
 }
 
+/** Packed instance buffers (8 f32 per instance) ready for GPU upload. */
+export interface FloraDetailBuffers {
+  readonly branches: Float32Array;
+  readonly leaves: Float32Array;
+  readonly grass: Float32Array;
+  readonly rocks: Float32Array;
+}
+
+/** One cached LOD level of a tree template. */
+export interface TreeLevelTemplate {
+  readonly branches: readonly BranchInstance[];
+  readonly leaves: readonly LeafInstance[];
+}
+
+/** Cache: quantised tree seed bucket (0..10) -> k LOD levels. */
+export type TreeTemplateCache = Map<number, TreeLevelTemplate[]>;
+
 /** Per-tree cache for deterministic branch/leaf geometry across frames. */
 export interface FloraDetailCache {
   readonly branches: Map<string, BranchInstance[]>;
@@ -79,6 +96,10 @@ export const BRANCH_MAX = 32768;
 export const LEAF_MAX = 20480;
 export const GRASS_MAX = 3648;
 export const ROCK_DETAIL_MAX = 2048;
+/** Seed buckets keep the L-system template cache tiny (11 trees x 4 levels). */
+export const TREE_SEED_VALUES = 11;
+const TEMPLATE_TREE_H = 10.0;
+const TEMPLATE_TREE_R = 4.0;
 
 const TEX = 512;
 const TEXEL = 16.0;
@@ -231,7 +252,8 @@ function branchHierarchyDepth(branches: readonly BranchInstance[]): number {
 export function generateTreeLeaves(tree: {
   x: number; y: number; z: number; h: number; r: number;
   conifer: boolean; shade: number; seed: number;
-}, branches: readonly BranchInstance[], depth?: number): LeafInstance[] {
+}, branches: readonly BranchInstance[], depth?: number,
+   liftToGround: boolean = true): LeafInstance[] {
   const out: LeafInstance[] = [];
   const rng = seededRandom((tree.seed + 0.6180339887) % 1);
   const keyOf = (x: number, y: number, z: number): string =>
@@ -252,7 +274,7 @@ export function generateTreeLeaves(tree: {
     const tz = b.az + b.dz * b.length;
     if (bases.has(keyOf(tx, ty, tz))) continue;
     const r = baseR * (0.8 + rng() * 0.35);
-    const cz = Math.max(tz, tree.z + r);
+    const cz = liftToGround ? Math.max(tz, tree.z + r) : tz;
     out.push({
       x: tx, y: ty, z: cz - r,
       h: r * 2.0, r,
@@ -261,6 +283,39 @@ export function generateTreeLeaves(tree: {
     });
   }
   return out;
+}
+
+/** Quantise a continuous tree seed into one of the 11 cached values. */
+export function treeSeedBucket(seed: number): number {
+  return Math.max(0, Math.min(TREE_SEED_VALUES - 1,
+    Math.floor(seed * TREE_SEED_VALUES)));
+}
+
+/** Build the 4 LOD levels (depth 1..4) for one canonical seed template. */
+export function buildTreeTemplates(bucket: number): TreeLevelTemplate[] {
+  const b = Math.max(0, Math.min(TREE_SEED_VALUES - 1,
+    Math.floor(bucket)));
+  const tree = {
+    x: 0, y: 0, z: 0, h: TEMPLATE_TREE_H, r: TEMPLATE_TREE_R,
+    conifer: b % 2 === 1, shade: b / (TREE_SEED_VALUES - 1),
+    seed: (b + 0.5) / TREE_SEED_VALUES,
+  };
+  const levels: TreeLevelTemplate[] = [];
+  for (let depth = 1; depth <= TREE_MAX_DEPTH; depth++) {
+    const branches = generateTreeBranches(tree, depth);
+    const leaves = generateTreeLeaves(tree, branches, depth, false);
+    levels.push({ branches, leaves });
+  }
+  return levels;
+}
+
+/** The L-Systems Worker cache: seed bucket -> 4 LOD levels. */
+export function buildTreeTemplateCache(): TreeTemplateCache {
+  const cache: TreeTemplateCache = new Map();
+  for (let bucket = 0; bucket < TREE_SEED_VALUES; bucket++) {
+    cache.set(bucket, buildTreeTemplates(bucket));
+  }
+  return cache;
 }
 
 function excluded(x: number, y: number): boolean {
@@ -287,7 +342,8 @@ const TREE_DENSITY = [0.02, 0.008, 0.0, 0.85, 0.0, 0.015];
 
 function generateTreeDetails(field: FloraField, camX: number,
                              camY: number,
-                             cache?: FloraDetailCache): {
+                             cache?: FloraDetailCache,
+                             templates?: TreeTemplateCache): {
   branches: BranchInstance[]; leaves: LeafInstance[];
 } {
   const r = TREE_LSYSTEM_RADIUS_M;
@@ -339,6 +395,36 @@ function generateTreeDetails(field: FloraField, camX: number,
     }
     const depth = treeLodDepth(tree.dist);
     if (depth <= 0) continue;
+    if (templates !== undefined) {
+      const tpl = templates.get(treeSeedBucket(tree.seed))?.[depth - 1];
+      if (tpl === undefined) continue;
+      const scaleH = tree.h / TEMPLATE_TREE_H;
+      const scaleR = tree.r / TEMPLATE_TREE_R;
+      for (const b of tpl.branches) {
+        if (branchesOut.length >= BRANCH_MAX) break;
+        branchesOut.push({
+          ax: tree.x + b.ax * scaleH,
+          ay: tree.y + b.ay * scaleH,
+          az: tree.z + b.az * scaleH,
+          length: b.length * scaleH,
+          dx: b.dx, dy: b.dy, dz: b.dz,
+          r0: b.r0 * scaleR,
+        });
+      }
+      for (const l of tpl.leaves) {
+        if (leavesOut.length >= LEAF_MAX) break;
+        const r = l.r * scaleR;
+        const cx = tree.x + l.x * scaleH;
+        const cy = tree.y + l.y * scaleH;
+        const centerZ = tree.z + (l.z + l.h * 0.5) * scaleH;
+        const cz = Math.max(centerZ, tree.z + r);
+        leavesOut.push({
+          x: cx, y: cy, z: cz - r, h: r * 2.0, r,
+          shade: l.shade, kind: l.kind, pad: l.pad,
+        });
+      }
+      continue;
+    }
     const key = `${tree.x.toFixed(3)}:${tree.y.toFixed(3)}:`
       + `${tree.h.toFixed(3)}:${tree.r.toFixed(3)}:`
       + `${tree.conifer ? 1 : 0}:${tree.shade.toFixed(3)}:${depth}`;
@@ -496,9 +582,10 @@ function generateRockDetails(field: FloraField, camX: number,
 /** Generate the deterministic near-field detail frame around the camera. */
 export function generateFloraDetail(field: FloraField, camX: number,
                                     camY: number,
-                                    cache?: FloraDetailCache):
+                                    cache?: FloraDetailCache,
+                                    templates?: TreeTemplateCache):
                                     FloraDetailFrame {
-  const trees = generateTreeDetails(field, camX, camY, cache);
+  const trees = generateTreeDetails(field, camX, camY, cache, templates);
   return {
     branches: trees.branches,
     leaves: trees.leaves,
@@ -507,14 +594,185 @@ export function generateFloraDetail(field: FloraField, camX: number,
   };
 }
 
-/** Build the CPU field sampler from the uploaded world textures. */
-export function floraFieldFromTextures(data: {
+/** Pack a detail frame into the 8-float instance buffers the GPU uploads. */
+export function packFloraDetail(frame: FloraDetailFrame):
+    FloraDetailBuffers {
+  const branches = new Float32Array(frame.branches.length * 8);
+  frame.branches.forEach((b, i) => {
+    branches.set([b.ax, b.ay, b.az, b.length,
+      b.dx, b.dy, b.dz, b.r0], i * 8);
+  });
+  const leaves = new Float32Array(frame.leaves.length * 8);
+  frame.leaves.forEach((l, i) => {
+    leaves.set([l.x, l.y, l.z, l.h, l.r, l.shade, l.kind, l.pad], i * 8);
+  });
+  const grass = new Float32Array(frame.grass.length * 8);
+  frame.grass.forEach((g, i) => {
+    grass.set([g.x, g.y, g.z, g.height,
+      g.leanX, g.leanY, g.width, g.bend], i * 8);
+  });
+  const rocks = new Float32Array(frame.rocks.length * 8);
+  frame.rocks.forEach((r, i) => {
+    rocks.set([r.x, r.y, r.z, r.h, r.r, r.shade, r.kind, r.pad], i * 8);
+  });
+  return { branches, leaves, grass, rocks };
+}
+
+export interface FloraFieldData {
   biomes: Uint8Array;
   heights: Float32Array;
   smooth: Uint8Array;
   bogs?: Uint8Array;
+  heights60?: Float32Array;
+  heights120?: Float32Array;
+  erosionMap?: Float32Array;
+  hexTerrain?: boolean;
+  erosion?: boolean;
   heightAt?: (x: number, y: number, distance: number) => number;
-}): FloraField {
+}
+
+const PERIOD_M = 8192.0;
+const ROT_TEX = 768;
+const SECONDARY_TEX = 256;
+const SECONDARY_TEXEL = PERIOD_M / SECONDARY_TEX;
+const EROSION_K = 24.0;
+const EROSION_SLOPE_MIN = 0.15;
+const EROSION_SLOPE_MAX = 0.55;
+const EROSION_LIFT_M = 2.0;
+const HEX_NEAR_RADIUS_M = 960.0;
+const HEX_FAR_FADE_M = 1280.0;
+
+function smoothstep01(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+function sampleBaseHeightMap(map: Float32Array, x: number,
+                             y: number): number {
+  const gx = x / TEXEL - 0.5;
+  const gy = y / TEXEL - 0.5;
+  const ix = Math.floor(gx);
+  const iy = Math.floor(gy);
+  const sx = gx - ix;
+  const sy = gy - iy;
+  const fx = sx * sx * (3.0 - 2.0 * sx);
+  const fy = sy * sy * (3.0 - 2.0 * sy);
+  const x0 = ix & TEX_MASK;
+  const y0 = iy & TEX_MASK;
+  const x1 = (x0 + 1) & TEX_MASK;
+  const y1 = (y0 + 1) & TEX_MASK;
+  const h00 = map[y0 * TEX + x0] ?? 0;
+  const h10 = map[y0 * TEX + x1] ?? 0;
+  const h01 = map[y1 * TEX + x0] ?? 0;
+  const h11 = map[y1 * TEX + x1] ?? 0;
+  const a = h00 + (h10 - h00) * fx;
+  const b = h01 + (h11 - h01) * fx;
+  return a + (b - a) * fy;
+}
+
+function sampleRotatedHeightMap(map: Float32Array, lx: number,
+                                ly: number): number {
+  const gx = lx / TEXEL + ROT_TEX / 2 - 0.5;
+  const gy = ly / TEXEL + ROT_TEX / 2 - 0.5;
+  const ix = Math.floor(gx);
+  const iy = Math.floor(gy);
+  const sx = gx - ix;
+  const sy = gy - iy;
+  const fx = sx * sx * (3.0 - 2.0 * sx);
+  const fy = sy * sy * (3.0 - 2.0 * sy);
+  const x0 = Math.max(0, Math.min(ROT_TEX - 1, ix));
+  const y0 = Math.max(0, Math.min(ROT_TEX - 1, iy));
+  const x1 = Math.max(0, Math.min(ROT_TEX - 1, ix + 1));
+  const y1 = Math.max(0, Math.min(ROT_TEX - 1, iy + 1));
+  const h00 = map[y0 * ROT_TEX + x0] ?? 0;
+  const h10 = map[y0 * ROT_TEX + x1] ?? 0;
+  const h01 = map[y1 * ROT_TEX + x0] ?? 0;
+  const h11 = map[y1 * ROT_TEX + x1] ?? 0;
+  const a = h00 + (h10 - h00) * fx;
+  const b = h01 + (h11 - h01) * fx;
+  return a + (b - a) * fy;
+}
+
+function wrapWorldPeriod(value: number): number {
+  return value - Math.floor((value + PERIOD_M / 2) / PERIOD_M) * PERIOD_M;
+}
+
+function rotateLocalPoint(x: number, y: number,
+                          angle: number): [number, number] {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [c * x + s * y, -s * x + c * y];
+}
+
+function sampleSecondaryField(field: Float32Array, size: number,
+                              texel: number, x: number,
+                              y: number): [number, number] {
+  const gx = x / texel - 0.5;
+  const gy = y / texel - 0.5;
+  const ix = Math.floor(gx);
+  const iy = Math.floor(gy);
+  const sx = gx - ix;
+  const sy = gy - iy;
+  const wrap = (v: number): number => ((v % size) + size) % size;
+  const x0 = wrap(ix);
+  const y0 = wrap(iy);
+  const x1 = wrap(ix + 1);
+  const y1 = wrap(iy + 1);
+  const at = (xx: number, yy: number, c: number): number =>
+    field[(yy * size + xx) * 2 + c] ?? 0;
+  const sample = (c: number): number => {
+    const a = at(x0, y0, c) + (at(x1, y0, c) - at(x0, y0, c)) * sx;
+    const b = at(x0, y1, c) + (at(x1, y1, c) - at(x0, y1, c)) * sx;
+    return a + (b - a) * sy;
+  };
+  const vx = sample(0);
+  const vy = sample(1);
+  const len = Math.hypot(vx, vy);
+  return len > 1e-9 ? [vx / len, vy / len] : [-1.0, 0.0];
+}
+
+/** Final terrain height mirroring LandUse.heightAt: erosion sample offset +
+ *  lift and hexagonal near-field height blending. */
+function finalTerrainHeightAt(data: FloraFieldData, x: number, y: number,
+                              distance: number): number {
+  const hx = sampleBaseHeightMap(data.heights, x + TEXEL, y)
+    - sampleBaseHeightMap(data.heights, x - TEXEL, y);
+  const hy = sampleBaseHeightMap(data.heights, x, y + TEXEL)
+    - sampleBaseHeightMap(data.heights, x, y - TEXEL);
+  const slope = Math.hypot(hx, hy) / (2.0 * TEXEL);
+  const t = Math.max(0, Math.min(1,
+    (slope - EROSION_SLOPE_MIN) / (EROSION_SLOPE_MAX - EROSION_SLOPE_MIN)));
+  const weight = t * t * (3.0 - 2.0 * t);
+  let sx = x;
+  let sy = y;
+  let lift = 0;
+  if (data.erosionMap !== undefined && data.erosion !== false) {
+    const v = sampleSecondaryField(data.erosionMap, SECONDARY_TEX,
+      SECONDARY_TEXEL, x, y);
+    const k = EROSION_K * weight;
+    sx = x - k * v[0];
+    sy = y - k * v[1];
+    lift = EROSION_LIFT_M * weight * weight;
+  }
+  const base = sampleBaseHeightMap(data.heights, sx, sy);
+  const hex = data.hexTerrain === true
+    && data.heights60 !== undefined && data.heights120 !== undefined;
+  const n = hex ? 1.0 - smoothstep01(HEX_NEAR_RADIUS_M,
+    HEX_FAR_FADE_M, distance) : 0.0;
+  if (n <= 0) {
+    return base + lift;
+  }
+  const wx = wrapWorldPeriod(sx);
+  const wy = wrapWorldPeriod(sy);
+  const p60 = rotateLocalPoint(wx, wy, Math.PI / 3);
+  const p120 = rotateLocalPoint(wx, wy, 2 * Math.PI / 3);
+  const h60 = sampleRotatedHeightMap(data.heights60!, p60[0], p60[1]);
+  const h120 = sampleRotatedHeightMap(data.heights120!, p120[0], p120[1]);
+  return base * (1 - 2 * n / 3) + (h60 + h120) * (n / 3) + lift;
+}
+
+/** Build the CPU field sampler from the uploaded world textures. */
+export function floraFieldFromTextures(data: FloraFieldData): FloraField {
   const biomeAt = (x: number, y: number): number => {
     const ix = Math.floor(x / TEXEL) & TEX_MASK;
     const iy = Math.floor(y / TEXEL) & TEX_MASK;
@@ -524,25 +782,11 @@ export function floraFieldFromTextures(data: {
     if (data.heightAt !== undefined) {
       return data.heightAt(x, y, distance);
     }
-    const gx = x / TEXEL - 0.5;
-    const gy = y / TEXEL - 0.5;
-    const ix = Math.floor(gx);
-    const iy = Math.floor(gy);
-    const sx = gx - ix;
-    const sy = gy - iy;
-    const fx = sx * sx * (3.0 - 2.0 * sx);
-    const fy = sy * sy * (3.0 - 2.0 * sy);
-    const x0 = ix & TEX_MASK;
-    const y0 = iy & TEX_MASK;
-    const x1 = (x0 + 1) & TEX_MASK;
-    const y1 = (y0 + 1) & TEX_MASK;
-    const h00 = data.heights[y0 * TEX + x0] ?? 0;
-    const h10 = data.heights[y0 * TEX + x1] ?? 0;
-    const h01 = data.heights[y1 * TEX + x0] ?? 0;
-    const h11 = data.heights[y1 * TEX + x1] ?? 0;
-    const a = h00 + (h10 - h00) * fx;
-    const b = h01 + (h11 - h01) * fx;
-    return a + (b - a) * fy;
+    if (data.heights60 !== undefined || data.heights120 !== undefined
+        || data.erosionMap !== undefined) {
+      return finalTerrainHeightAt(data, x, y, distance);
+    }
+    return sampleBaseHeightMap(data.heights, x, y);
   };
   const smoothWeightsAt = (x: number, y: number):
       [number, number, number, number, number] => {

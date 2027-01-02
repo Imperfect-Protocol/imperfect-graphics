@@ -42,6 +42,17 @@ const NEAR_CELLS_PER_FAR = FAR_CELL / NEAR_CELL;        // 16
  *  cell (12 m), so curved side-pane projection never exposes a crack
  *  between the near and far triangulations. */
 export const NEAR_HALF = ((NEAR_N - 2) * NEAR_CELL) / 2.0;   // 960 m
+/** Near-field core half-extent for a render-range slider value (matches
+ *  TerrainClump.setRenderRange's quantized far-cell growth). */
+export function nearHalfForRenderRange(scale: number): number {
+  const s = Math.max(0.1, Math.min(NEAR_MAX_SCALE,
+    Number.isFinite(scale) ? scale : 1.0));
+  const units = Math.max(1, Math.round((NEAR_HALF_CELLS * s)
+    / NEAR_CELLS_PER_FAR));
+  const halfCells = Math.min((NEAR_MAX_N - 2) / 2,
+    units * NEAR_CELLS_PER_FAR);
+  return halfCells * NEAR_CELL;
+}
 /** The far field's half-extent — where the ground fully melts to fog. */
 export const FAR_HALF = (FAR_N * FAR_CELL) / 2.0;      // 12288 m
 /** Haze reference range and max far grid (enough to cover x4 haze). */
@@ -223,6 +234,19 @@ fn shadowVisibility(p : vec2f) -> f32 {
   return mix(a, b, frame.features.w);
 }
 
+// Animated water mesh height: land uses the terrain height; water
+// vertices ride the long-swell displacement above sea level.
+fn meshHeightAt(p : vec2f) -> f32 {
+  let base = heightAt(p);
+  let water = smoothWeightsAt(p).water;
+  if (water <= 0.001) {
+    return base;
+  }
+  let depthM = waterDepthAt(p) * 10.0;
+  let dist = distance(vec3f(p, base), frame.camPos.xyz);
+  return base + waterMeshHeight(p, frame.glare.w, depthM, dist) * water;
+}
+
 // The far field's coarse mesh height at p (matches the far quads'
 // 192 m triangulation exactly: diagonal (0,0)-(1,1), on the same
 // near-centred lattice so far vertices coincide with near vertices).
@@ -235,10 +259,10 @@ fn farMeshHeightAt(p : vec2f) -> f32 {
   let y0 = ny + floor((p.y - ny) / cell) * cell;
   let fx = (p.x - x0) / cell;
   let fy = (p.y - y0) / cell;
-  let h00 = heightAt(vec2f(x0, y0));
-  let h10 = heightAt(vec2f(x0 + cell, y0));
-  let h01 = heightAt(vec2f(x0, y0 + cell));
-  let h11 = heightAt(vec2f(x0 + cell, y0 + cell));
+  let h00 = meshHeightAt(vec2f(x0, y0));
+  let h10 = meshHeightAt(vec2f(x0 + cell, y0));
+  let h01 = meshHeightAt(vec2f(x0, y0 + cell));
+  let h11 = meshHeightAt(vec2f(x0 + cell, y0 + cell));
   if (fx >= fy) {
     return (1.0 - fx) * h00 + (fx - fy) * h10 + fy * h11;
   }
@@ -262,7 +286,7 @@ fn terrainVs(@location(0) corner : vec3f,
   }
   let wx = inst.x + corner.x * inst.z;
   let wy = inst.y + corner.y * inst.z;
-  var h = heightAt(vec2f(wx, wy));
+  var h = meshHeightAt(vec2f(wx, wy));
   // Near-field LOD stitch: boundary vertices of the near tile are snapped
   // onto the far tile's edge segment — linear interpolation between the
   // two far-grid vertices that bound the segment (e.g. every second near
@@ -283,14 +307,14 @@ fn terrainVs(@location(0) corner : vec3f,
       let edgeX = select(right, left, abs(wx - left) < eps);
       let y0 = ny + floor((wy - ny) / farCell) * farCell;
       let f = (wy - y0) / farCell;
-      h = mix(heightAt(vec2f(edgeX, y0)),
-              heightAt(vec2f(edgeX, y0 + farCell)), f);
+      h = mix(meshHeightAt(vec2f(edgeX, y0)),
+              meshHeightAt(vec2f(edgeX, y0 + farCell)), f);
     } else if (abs(wy - bottom) < eps || abs(wy - top) < eps) {
       let edgeY = select(top, bottom, abs(wy - bottom) < eps);
       let x0 = nx + floor((wx - nx) / farCell) * farCell;
       let f = (wx - x0) / farCell;
-      h = mix(heightAt(vec2f(x0, edgeY)),
-              heightAt(vec2f(x0 + farCell, edgeY)), f);
+      h = mix(meshHeightAt(vec2f(x0, edgeY)),
+              meshHeightAt(vec2f(x0 + farCell, edgeY)), f);
     } else {
       let edge = min(min(right - wx, wx - left),
                      min(top - wy, wy - bottom));
@@ -357,7 +381,7 @@ fn terrainFs(v : TerrainVOut) -> @location(0) vec4f {
   if (waterMix > 0.001) {
     let sun = normalize(frame.sunDir.xyz);
     let waterDepthM = waterDepthAt(p.xy) * 10.0;
-    let wn = waterNormal(p.xy, frame.glare.w, waterDepthM, t,
+    let wn = waterEffectiveNormal(p.xy, frame.glare.w, waterDepthM, t,
       max(wU, wV));
     let waterShade = (11.0 / 16.0)
       + (5.0 / 16.0) * max(dot(wn, sun), 0.0);

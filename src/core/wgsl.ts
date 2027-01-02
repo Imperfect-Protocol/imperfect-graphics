@@ -111,6 +111,7 @@ fn hazeDist(d : f32) -> f32 {
 @group(0) @binding(14) var height60Tex : texture_2d<f32>;
 @group(0) @binding(15) var height120Tex : texture_2d<f32>;
 @group(0) @binding(16) var<storage, read> erosionField : array<vec2f>;
+@group(0) @binding(17) var<storage, read> waterTiles : array<f32>;
 
 // The windshield pane projection: front is the exact flat pinhole; side
 // panes map the eye's horizontal angle to x (vertical stays flat
@@ -203,6 +204,159 @@ fn waterWave(p: vec2f, k: vec2f, speed: f32, t: f32,
              phase0: f32) -> vec2f {
   let phase = dot(p, k) + t * speed + phase0;
   return vec2f(sin(phase), cos(phase));
+}
+
+// Animated water mesh displacement: long swells the 12 m near terrain
+// grid can resolve (48–156 m wavelengths). The shading normal map stays
+// the original procedural six-wave field; its slope is combined with the
+// mesh wave slope for effective animated normals.
+const WATER_NEAR_AMP : f32 = 1.65;
+const WATER_FAR_AMP : f32 = 0.10;
+
+fn waterMeshAmp(depthM: f32, dist: f32) -> f32 {
+  let ds = rangeDist(dist);
+  let d = clamp(depthM / 10.0, 0.0, 1.0);
+  let depthAmp = mix(0.35, 1.0, d * d * (3.0 - 2.0 * d));
+  let shoreAmp = 0.25 * (1.0 - smoothstep(0.0, 3.0, depthM));
+  let distAmp = mix(WATER_NEAR_AMP, WATER_FAR_AMP,
+    smoothstep(120.0, 1400.0, ds));
+  return (depthAmp + shoreAmp) * distAmp;
+}
+
+// Only the camera's nearest near-field tile and its immediate far-cell
+// neighbours animate in 3D; farther water stays flat.
+fn waterTileWeight(p: vec2f) -> f32 {
+  let nearHalf = frame.camPos.w;
+  let cell = 12.0;
+  let nx = floor(frame.camPos.x / cell) * cell;
+  let ny = floor(frame.camPos.y / cell) * cell;
+  let edge = max(abs(p.x - nx), abs(p.y - ny));
+  let limit = nearHalf + 192.0;
+  if (edge >= limit) {
+    return 0.0;
+  }
+  return 1.0 - smoothstep(nearHalf, limit, edge);
+}
+
+const WATER_TILE_GRID : i32 = 8;
+const WATER_TILE_CELLS : u32 = 64u;
+const WATER_MAX_CELLS : u32 = 147456u;   // 48*48 tiles * 64 cells
+const WATER_CELL_M : f32 = 24.0;
+
+fn waterFloorDiv(a : i32, b : i32) -> i32 {
+  let q = a / b;
+  let r = a % b;
+  if (r < 0) { return q - 1; }
+  return q;
+}
+
+fn waterModI(a : i32, b : i32) -> i32 {
+  let r = a % b;
+  if (r < 0) { return r + b; }
+  return r;
+}
+
+fn waterTileReady() -> f32 {
+  if (waterTiles[2] < 0.5 || waterTiles[3] < 0.5) { return 0.0; }
+  return 1.0;
+}
+
+fn waterTileCellAt(gx : i32, gy : i32) -> vec3f {
+  let cols = i32(waterTiles[2]);
+  let rows = i32(waterTiles[3]);
+  if (cols <= 0 || rows <= 0) { return vec3f(0.0); }
+  let tx = waterFloorDiv(gx, WATER_TILE_GRID);
+  let ty = waterFloorDiv(gy, WATER_TILE_GRID);
+  let lx = tx - i32(waterTiles[0]);
+  let ly = ty - i32(waterTiles[1]);
+  if (lx < 0 || ly < 0 || lx >= cols || ly >= rows) {
+    return vec3f(0.0);
+  }
+  let cx = waterModI(gx, WATER_TILE_GRID);
+  let cy = waterModI(gy, WATER_TILE_GRID);
+  let tileIndex = u32(ly) * u32(cols) + u32(lx);
+  let cellIndex = u32(cy) * u32(WATER_TILE_GRID) + u32(cx);
+  let cell = tileIndex * WATER_TILE_CELLS + cellIndex;
+  let height = waterTiles[4u + cell];
+  let normalBase = 4u + WATER_MAX_CELLS + cell * 2u;
+  return vec3f(height, waterTiles[normalBase],
+    waterTiles[normalBase + 1u]);
+}
+
+struct WaterTileSample {
+  height : f32,
+  normal : vec3f,
+};
+
+fn waterTileSampleAt(p : vec2f) -> WaterTileSample {
+  let u = p / WATER_CELL_M - vec2f(0.5);
+  let i = vec2i(floor(u));
+  let f = u - vec2f(i);
+  let c00 = waterTileCellAt(i.x, i.y);
+  let c10 = waterTileCellAt(i.x + 1, i.y);
+  let c01 = waterTileCellAt(i.x, i.y + 1);
+  let c11 = waterTileCellAt(i.x + 1, i.y + 1);
+  let h00 = c00.x;
+  let h10 = c10.x;
+  let h01 = c01.x;
+  let h11 = c11.x;
+  let a = mix(h00, h10, f.x);
+  let b = mix(h01, h11, f.x);
+  let height = mix(a, b, f.y);
+  let nx = mix(mix(c00.y, c10.y, f.x), mix(c01.y, c11.y, f.x), f.y);
+  let ny = mix(mix(c00.z, c10.z, f.x), mix(c01.z, c11.z, f.x), f.y);
+  let nz = sqrt(max(1e-4, 1.0 - nx * nx - ny * ny));
+  return WaterTileSample(height, normalize(vec3f(nx, ny, nz)));
+}
+
+fn waterMeshHeight(p: vec2f, t: f32, depthM: f32, dist: f32) -> f32 {
+  let amp = waterMeshAmp(depthM, dist) * waterTileWeight(p);
+  let p1 = dot(p, vec2f(cos(11.0 * DEG), sin(11.0 * DEG))
+    * (TAU / 48.0)) + t * 2.0 + 5.0;
+  let p2 = dot(p, vec2f(cos(23.0 * DEG), sin(23.0 * DEG))
+    * (TAU / 72.0)) + t * 3.0 + 7.0;
+  let p3 = dot(p, vec2f(cos(35.0 * DEG), sin(35.0 * DEG))
+    * (TAU / 108.0)) + t * 5.0 + 11.0;
+  let p4 = dot(p, vec2f(cos(47.0 * DEG), sin(47.0 * DEG))
+    * (TAU / 156.0)) + t * 7.0 + 13.0;
+  let analytic = amp * (0.55 * sin(p1) + 0.32 * sin(p2)
+    + 0.20 * sin(p3) + 0.12 * sin(p4));
+  let tileMix = waterTileWeight(p) * waterTileReady();
+  if (tileMix <= 0.0) {
+    return analytic;
+  }
+  return waterTileSampleAt(p).height * tileMix;
+}
+
+fn waterMeshSlope(p: vec2f, t: f32, depthM: f32, dist: f32) -> vec2f {
+  let amp = waterMeshAmp(depthM, dist) * waterTileWeight(p);
+  let d1 = vec2f(cos(11.0 * DEG), sin(11.0 * DEG));
+  let d2 = vec2f(cos(23.0 * DEG), sin(23.0 * DEG));
+  let d3 = vec2f(cos(35.0 * DEG), sin(35.0 * DEG));
+  let d4 = vec2f(cos(47.0 * DEG), sin(47.0 * DEG));
+  let p1 = dot(p, d1 * (TAU / 48.0)) + t * 2.0 + 5.0;
+  let p2 = dot(p, d2 * (TAU / 72.0)) + t * 3.0 + 7.0;
+  let p3 = dot(p, d3 * (TAU / 108.0)) + t * 5.0 + 11.0;
+  let p4 = dot(p, d4 * (TAU / 156.0)) + t * 7.0 + 13.0;
+  let g = d1 * (0.55 * (TAU / 48.0) * cos(p1))
+    + d2 * (0.32 * (TAU / 72.0) * cos(p2))
+    + d3 * (0.20 * (TAU / 108.0) * cos(p3))
+    + d4 * (0.12 * (TAU / 156.0) * cos(p4));
+  let analytic = g * amp;
+  let tileMix = waterTileWeight(p) * waterTileReady();
+  if (tileMix <= 0.0) {
+    return analytic;
+  }
+  let n = waterTileSampleAt(p).normal;
+  let tileSlope = vec2f(-n.x / max(n.z, 0.05), -n.y / max(n.z, 0.05));
+  return tileSlope * tileMix;
+}
+
+fn waterEffectiveNormal(p: vec2f, t: f32, depthM: f32, dist: f32,
+                        footprint: f32) -> vec3f {
+  let pn = waterNormal(p, t, depthM, dist, footprint);
+  let g = waterMeshSlope(p, t, depthM, dist);
+  return normalize(vec3f(pn.x - g.x * pn.z, pn.y - g.y * pn.z, pn.z));
 }
 
 fn waterNormal(p: vec2f, t: f32, depthM: f32, dist: f32,

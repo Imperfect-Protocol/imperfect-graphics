@@ -10,6 +10,7 @@ import type { ViewCamera } from "../scene/camera";
 import type { RenderFeatures } from "./features";
 import type { TimeOfDay } from "./time-of-day";
 import type { StructureInstance } from "../kernels/structures";
+import type { FloraDetailBuffers } from "../kernels/flora-detail";
 
 /** THE CRASH FLOOR'S GATE (metres above the terrain): the sky goes
  *  black below −15° only when the camera is this low — the crashed
@@ -46,6 +47,9 @@ export interface WorldRenderer {
   /** Solid built-world instances drawn depth-tested in the world pass
    *  (tower, houses, floodlight poles). */
   setStructures(instances: readonly StructureInstance[]): void;
+
+  /** Worker-generated near-field L-system detail buffers. */
+  setFloraDetail(buffers: FloraDetailBuffers | null): void;
 
   /** The render-range slider: scales high-detail terrain, texture-detail
    *  and haze distances. */

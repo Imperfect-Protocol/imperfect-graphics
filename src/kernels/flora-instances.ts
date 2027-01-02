@@ -25,7 +25,8 @@ import {
   BOULDER_DETAIL_RADIUS_M, BRANCH_MAX, GRASS_MAX, LEAF_MAX,
   ROCK_DETAIL_MAX, TREE_BRANCH_RADIUS_M,
   createFloraDetailCache, floraFieldFromTextures, generateFloraDetail,
-  type FloraDetailCache, type FloraField,
+  packFloraDetail, type FloraDetailBuffers, type FloraDetailCache,
+  type FloraField,
 } from "./flora-detail";
 import type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuComputePipeline,
@@ -639,6 +640,8 @@ export class FloraClump extends RenderClump {
   private lastDetailY = Number.NaN;
   private lastDetailLSystems: boolean | null = null;
   private lsystems = true;
+  private externalDetail: FloraDetailBuffers | null = null;
+  private externalDetailDirty = false;
   private readonly detailCache: FloraDetailCache = createFloraDetailCache();
   private readonly instances: GpuBuffer;
   private readonly flags: GpuBuffer;
@@ -911,9 +914,71 @@ export class FloraClump extends RenderClump {
     }
     this.lsystems = enabled;
     this.lastDetailLSystems = null;
+    this.externalDetailDirty = true;
+  }
+
+  /** Upload worker-generated detail buffers; null restores local synthesis. */
+  setFloraDetail(buffers: FloraDetailBuffers | null): void {
+    this.externalDetail = buffers;
+    this.externalDetailDirty = true;
+    if (buffers === null) {
+      this.lastDetailX = Number.NaN;
+      this.lastDetailY = Number.NaN;
+      this.lastDetailLSystems = null;
+    }
+  }
+
+  private uploadDetailBuffers(buffers: FloraDetailBuffers): void {
+    if (buffers.branches.length > 0) {
+      this.gpu.queue.writeBuffer(this.branchInstances.raw, 0,
+        buffers.branches);
+    }
+    if (buffers.leaves.length > 0) {
+      this.gpu.queue.writeBuffer(this.leafInstances.raw, 0,
+        buffers.leaves);
+    }
+    if (buffers.grass.length > 0) {
+      this.gpu.queue.writeBuffer(this.grassInstances.raw, 0,
+        buffers.grass);
+    }
+    if (buffers.rocks.length > 0) {
+      this.gpu.queue.writeBuffer(this.rockDetailInstances.raw, 0,
+        buffers.rocks);
+    }
+    this.gpu.queue.writeBuffer(this.branchCountBuf.raw, 0,
+      new Uint32Array([buffers.branches.length / 8]));
+    this.gpu.queue.writeBuffer(this.leafCountBuf.raw, 0,
+      new Uint32Array([buffers.leaves.length / 8]));
+    this.gpu.queue.writeBuffer(this.grassCountBuf.raw, 0,
+      new Uint32Array([buffers.grass.length / 8]));
+    this.gpu.queue.writeBuffer(this.rockDetailCountBuf.raw, 0,
+      new Uint32Array([buffers.rocks.length / 8]));
+  }
+
+  private clearDetail(): void {
+    this.gpu.queue.writeBuffer(this.branchCountBuf.raw, 0, this.zeroWord);
+    this.gpu.queue.writeBuffer(this.leafCountBuf.raw, 0, this.zeroWord);
+    this.gpu.queue.writeBuffer(this.grassCountBuf.raw, 0, this.zeroWord);
+    this.gpu.queue.writeBuffer(this.rockDetailCountBuf.raw, 0,
+      this.zeroWord);
   }
 
   private uploadDetail(field: FloraField | null): void {
+    if (!this.lsystems) {
+      if (this.lastDetailLSystems !== false) {
+        this.clearDetail();
+        this.lastDetailLSystems = false;
+      }
+      return;
+    }
+    if (this.externalDetail !== null) {
+      if (this.externalDetailDirty || this.lastDetailLSystems !== true) {
+        this.uploadDetailBuffers(this.externalDetail);
+        this.externalDetailDirty = false;
+        this.lastDetailLSystems = true;
+      }
+      return;
+    }
     if (field !== null && this.camX === this.lastDetailX
         && this.camY === this.lastDetailY
         && this.lsystems === this.lastDetailLSystems) {
@@ -922,47 +987,10 @@ export class FloraClump extends RenderClump {
     this.lastDetailX = this.camX;
     this.lastDetailY = this.camY;
     this.lastDetailLSystems = this.lsystems;
-    const frame = field === null || !this.lsystems
+    const frame = field === null
       ? { branches: [], leaves: [], grass: [], rocks: [] }
       : generateFloraDetail(field, this.camX, this.camY, this.detailCache);
-    const branches = new Float32Array(frame.branches.length * 8);
-    frame.branches.forEach((b, i) => {
-      branches.set([b.ax, b.ay, b.az, b.length,
-        b.dx, b.dy, b.dz, b.r0], i * 8);
-    });
-    const leaves = new Float32Array(frame.leaves.length * 8);
-    frame.leaves.forEach((l, i) => {
-      leaves.set([l.x, l.y, l.z, l.h, l.r, l.shade, l.kind, l.pad], i * 8);
-    });
-    const grass = new Float32Array(frame.grass.length * 8);
-    frame.grass.forEach((g, i) => {
-      grass.set([g.x, g.y, g.z, g.height,
-        g.leanX, g.leanY, g.width, g.bend], i * 8);
-    });
-    const rocks = new Float32Array(frame.rocks.length * 8);
-    frame.rocks.forEach((r, i) => {
-      rocks.set([r.x, r.y, r.z, r.h, r.r, r.shade, r.kind, r.pad], i * 8);
-    });
-    if (branches.length > 0) {
-      this.gpu.queue.writeBuffer(this.branchInstances.raw, 0, branches);
-    }
-    if (leaves.length > 0) {
-      this.gpu.queue.writeBuffer(this.leafInstances.raw, 0, leaves);
-    }
-    if (grass.length > 0) {
-      this.gpu.queue.writeBuffer(this.grassInstances.raw, 0, grass);
-    }
-    if (rocks.length > 0) {
-      this.gpu.queue.writeBuffer(this.rockDetailInstances.raw, 0, rocks);
-    }
-    this.gpu.queue.writeBuffer(this.branchCountBuf.raw, 0,
-      new Uint32Array([frame.branches.length]));
-    this.gpu.queue.writeBuffer(this.leafCountBuf.raw, 0,
-      new Uint32Array([frame.leaves.length]));
-    this.gpu.queue.writeBuffer(this.grassCountBuf.raw, 0,
-      new Uint32Array([frame.grass.length]));
-    this.gpu.queue.writeBuffer(this.rockDetailCountBuf.raw, 0,
-      new Uint32Array([frame.rocks.length]));
+    this.uploadDetailBuffers(packFloraDetail(frame));
   }
 
   override enqueueKernels(queue: KernelQueue): void {

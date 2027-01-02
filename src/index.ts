@@ -37,11 +37,15 @@ export {
   BOULDER_CHILD_RADIUS_M, BOULDER_DETAIL_RADIUS_M, BRANCH_MAX,
   GRASS_MAX, GRASS_MAX_LEAVES, GRASS_RADIUS_M, LEAF_BALL_LEVEL_GROWTH,
   LEAF_MAX, ROCK_DETAIL_MAX, TREE_BRANCH_RADIUS_M,
-  TREE_LSYSTEM_RADIUS_M, TREE_MAX_DEPTH,
-  boulderLodLevel, createFloraDetailCache, floraSeed,
-  generateTreeLeaves, grassLodLeaves, treeLodDepth,
+  TREE_LSYSTEM_RADIUS_M, TREE_MAX_DEPTH, TREE_SEED_VALUES,
+  boulderLodLevel, buildTreeTemplateCache, buildTreeTemplates,
+  createFloraDetailCache, floraSeed, generateTreeLeaves, grassLodLeaves,
+  packFloraDetail, treeLodDepth, treeSeedBucket,
 } from "./kernels/flora-detail";
-export type { FloraDetailCache } from "./kernels/flora-detail";
+export type {
+  FloraDetailBuffers, FloraDetailCache, FloraFieldData,
+  TreeLevelTemplate, TreeTemplateCache,
+} from "./kernels/flora-detail";
 export { BUF, STAGE, TEXU } from "./types";
 export type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCanvasContext,
