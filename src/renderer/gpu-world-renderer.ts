@@ -14,6 +14,9 @@
  * `create` returns null and the cockpit keeps its CPU path.
  */
 import { GpuDevice } from "../core/gpu-device";
+import {
+  FLARE_COMPONENT_BYTES, FLARE_COMPONENT_PAYLOAD_BYTES,
+} from "../core/flare-texture";
 import { FrameRecord, GpuBuffer, KernelQueue } from "../core/kernel-queue";
 import { hash01v } from "../core/wgsl";
 import { FloraClump } from "../kernels/flora-instances";
@@ -189,6 +192,86 @@ fn toneFs(@builtin(position) frag : vec4f) -> @location(0) vec4f {
 }
 `;
 
+const FLARE_WGSL = /* wgsl */ `
+struct FlareUniforms {
+  pane : vec4f,
+  delta : vec4f,
+};
+@group(0) @binding(0) var<uniform> flare : FlareUniforms;
+
+struct FlareVOut {
+  @builtin(position) pos : vec4f,
+  @location(0) local : vec2f,
+  @location(1) @interpolate(flat) color : vec4f,
+  @location(2) @interpolate(flat) shape : vec4f,
+};
+
+@vertex
+fn flareVs(@builtin(vertex_index) vi : u32,
+           @location(0) center : vec2f,
+           @location(1) radius : vec2f,
+           @location(2) color : vec4f,
+           @location(3) shape : vec4f) -> FlareVOut {
+  var corners = array<vec2f, 6>(
+    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
+    vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+  let local = corners[vi];
+  let rot = shape.y;
+  let c = cos(rot);
+  let s = sin(rot);
+  let rx = local.x * radius.x;
+  let ry = local.y * radius.y;
+  let off = vec2f(rx * c - ry * s, rx * s + ry * c);
+  let panel = center + off + flare.delta.xy;
+  let uv = (panel - flare.pane.xy) / max(flare.pane.zw, vec2f(1.0));
+  var out : FlareVOut;
+  out.pos = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  out.local = local;
+  out.color = color;
+  out.shape = shape;
+  return out;
+}
+
+fn discStop(r : f32) -> f32 {
+  if (r <= 0.45) { return 1.0 - (1.0 - 0.55) * (r / 0.45); }
+  return 0.55 * (1.0 - (r - 0.45) / 0.55);
+}
+
+fn hollowStop(r : f32) -> f32 {
+  if (r <= 0.32) { return 0.10 * (r / 0.32); }
+  if (r <= 0.62) { return mix(0.10, 0.75, (r - 0.32) / 0.30); }
+  if (r <= 0.82) { return mix(0.75, 0.30, (r - 0.62) / 0.20); }
+  return 0.30 * (1.0 - (r - 0.82) / 0.18);
+}
+
+@fragment
+fn flareFs(v : FlareVOut) -> @location(0) vec4f {
+  let kind = i32(v.shape.x + 0.5);
+  var a = 0.0;
+  if (kind == 3) {
+    let lx = abs(v.local.x);
+    let ly = abs(v.local.y);
+    if (lx >= 1.0 || ly >= 1.0) { discard; }
+    a = (1.0 - lx) * (1.0 - ly * ly);
+  } else {
+    let r = length(v.local);
+    if (r >= 1.0) { discard; }
+    if (kind == 0) {
+      a = discStop(r);
+    } else if (kind == 1) {
+      a = hollowStop(r);
+    } else if (kind == 2) {
+      let inner = v.shape.z;
+      let t = (r - inner) / max(1e-4, 1.0 - inner);
+      if (t < 0.0 || t > 1.0) { discard; }
+      a = 1.0 - abs(2.0 * t - 1.0);
+    }
+  }
+  let alpha = v.color.a * a;
+  return vec4f(v.color.rgb * alpha, 0.0);
+}
+`;
+
 export class GpuWorldRenderer implements WorldRenderer {
   private readonly queue = new KernelQueue();
   private readonly record = new FrameRecord();
@@ -209,6 +292,14 @@ export class GpuWorldRenderer implements WorldRenderer {
   private readonly hdrLayout: ReturnType<GpuDevice["device"]["createBindGroupLayout"]>;
   private readonly hdrSampler: WgpuSampler;
   private readonly toneUniform: GpuBuffer;
+  private readonly flarePipeline: WgpuRenderPipeline;
+  private readonly flareLayout: ReturnType<GpuDevice["device"]["createBindGroupLayout"]>;
+  private readonly flareUniform: GpuBuffer;
+  private readonly flareGroup: WgpuBindGroup;
+  private readonly flareVertexBuffer: GpuBuffer;
+  private readonly flarePaneData =
+    new Float32Array([0, 0, 1, 1, 0, 0, 0, 0]);
+  private flareComponentCount = 0;
   private fbW = 0;
   private fbH = 0;
   private lost = false;
@@ -416,6 +507,52 @@ export class GpuWorldRenderer implements WorldRenderer {
       addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
       magFilter: "linear", minFilter: "linear",
     });
+    this.flareLayout = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: STAGE.VERTEX,
+          buffer: { type: "uniform" } },
+      ],
+    });
+    this.flareUniform = GpuBuffer.create(gpu, 32,
+      BUF.UNIFORM | BUF.COPY_DST);
+    this.flareGroup = dev.createBindGroup({
+      layout: this.flareLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.flareUniform.raw } },
+      ],
+    });
+    this.flareVertexBuffer = GpuBuffer.create(gpu,
+      FLARE_COMPONENT_PAYLOAD_BYTES, BUF.VERTEX | BUF.COPY_DST);
+    this.flarePipeline = dev.createRenderPipeline({
+      layout: dev.createPipelineLayout({
+        bindGroupLayouts: [this.flareLayout],
+      }),
+      vertex: {
+        module: dev.createShaderModule({ code: FLARE_WGSL }),
+        entryPoint: "flareVs",
+        buffers: [
+          { arrayStride: FLARE_COMPONENT_BYTES, stepMode: "instance",
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: "float16x2" },
+              { shaderLocation: 1, offset: 4, format: "float16x2" },
+              { shaderLocation: 2, offset: 8, format: "float16x4" },
+              { shaderLocation: 3, offset: 16, format: "float16x4" },
+            ] },
+        ],
+      },
+      fragment: {
+        module: dev.createShaderModule({ code: FLARE_WGSL }),
+        entryPoint: "flareFs",
+        targets: [{
+          format: this.format,
+          blend: {
+            color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+            alpha: { srcFactor: "one", dstFactor: "one", operation: "add" },
+          },
+        }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+    }) as unknown as WgpuRenderPipeline;
     this.tonePipeline = dev.createRenderPipeline({
       layout: dev.createPipelineLayout({
         bindGroupLayouts: [this.hdrLayout],
@@ -541,6 +678,34 @@ export class GpuWorldRenderer implements WorldRenderer {
       return;
     }
     this.gpu.queue.writeBuffer(this.waterTileBuffer.raw, 0, ZERO_WATER_HEADER);
+  }
+
+  /** Upload the next Flare Renderer Worker half-float component records. */
+  setFlareComponents(bytes: Uint8Array, count: number): void {
+    if (!this.ready) {
+      return;
+    }
+    this.flareComponentCount = Math.max(0, Math.min(
+      Math.floor(count), Math.floor(FLARE_COMPONENT_PAYLOAD_BYTES
+        / FLARE_COMPONENT_BYTES)));
+    if (this.flareComponentCount > 0
+        && bytes.byteLength >= FLARE_COMPONENT_PAYLOAD_BYTES) {
+      this.gpu.queue.writeBuffer(this.flareVertexBuffer.raw, 0, bytes);
+    }
+  }
+
+  /** Which panel pixel rectangle this renderer's canvas covers. */
+  setFlarePane(x: number, y: number, width: number, height: number): void {
+    this.flarePaneData[0] = x;
+    this.flarePaneData[1] = y;
+    this.flarePaneData[2] = width;
+    this.flarePaneData[3] = height;
+  }
+
+  /** Main-thread sun alignment offset: targetSun - flareImageSun (panel px). */
+  setFlareDelta(dx: number, dy: number): void {
+    this.flarePaneData[4] = dx;
+    this.flarePaneData[5] = dy;
   }
 
   /** The time-of-day dropdown: the mood the uniform carries. */
@@ -674,6 +839,8 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.gpu.queue.writeBuffer(this.toneUniform.raw, 0,
       new Float32Array([this.brightness, this.flareMode,
                         this.flareAlign, 0.0]));
+    this.gpu.queue.writeBuffer(this.flareUniform.raw, 0,
+      this.flarePaneData);
     this.tiles.clear();
 
     // phase one: the kernel queue — generation + the index map, one
@@ -708,6 +875,12 @@ export class GpuWorldRenderer implements WorldRenderer {
     tonePass.setPipeline(this.tonePipeline);
     tonePass.setBindGroup(0, this.hdrGroup as WgpuBindGroup);
     tonePass.draw(3);
+    if (this.flareComponentCount > 0) {
+      tonePass.setPipeline(this.flarePipeline);
+      tonePass.setBindGroup(0, this.flareGroup);
+      tonePass.setVertexBuffer(0, this.flareVertexBuffer.raw);
+      tonePass.draw(6, this.flareComponentCount);
+    }
     tonePass.end();
     this.gpu.queue.submit([encoder.finish()]);
   }

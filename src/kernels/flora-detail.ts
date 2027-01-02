@@ -79,24 +79,30 @@ export function createFloraDetailCache(): FloraDetailCache {
 }
 
 export const TREE_LSYSTEM_RADIUS_M = 640.0;
-export const TREE_MAX_DEPTH = 4;
+export const TREE_MAX_DEPTH = 10;
 /** Inside this radius the LOD depth is >= 2 (branches plus foliage balls);
  *  from here to TREE_LSYSTEM_RADIUS_M is the final cone-with-trunk level. */
-export const TREE_BRANCH_RADIUS_M = (TREE_LSYSTEM_RADIUS_M / 2)
-  * Math.log(TREE_MAX_DEPTH);
+export const TREE_BRANCH_RADIUS_M = TREE_LSYSTEM_RADIUS_M
+  * (Math.log(4) / 2);
+/** Exponential LOD falloff chosen so depth >= 2 exactly fills the branch
+ *  radius for any TREE_MAX_DEPTH (10 levels compress smoothly inside it). */
+export const TREE_LOD_FALLOFF_M = TREE_BRANCH_RADIUS_M
+  / Math.log(Math.max(2, TREE_MAX_DEPTH));
 /** Per-level foliage-ball growth: shallower LOD levels have exponentially
- *  fewer branches, so each remaining ball grows to keep canopy coverage. */
-export const LEAF_BALL_LEVEL_GROWTH = 1.55;
+ *  fewer branches, so each remaining ball grows to keep canopy coverage.
+ *  Total growth from full detail to the last ball level stays ~2.4x. */
+export const LEAF_BALL_LEVEL_GROWTH = Math.pow(2.4,
+  1 / Math.max(1, TREE_MAX_DEPTH - 2));
 export const GRASS_RADIUS_M = 112.0;
 export const GRASS_MAX_LEAVES = 3;
 export const BOULDER_DETAIL_RADIUS_M = 240.0;
 export const BOULDER_CHILD_RADIUS_M = 80.0;
 // Multiples of the 64-thread index workgroup keep flag clearing in bounds.
-export const BRANCH_MAX = 32768;
+export const BRANCH_MAX = 49152;
 export const LEAF_MAX = 20480;
 export const GRASS_MAX = 3648;
 export const ROCK_DETAIL_MAX = 2048;
-/** Seed buckets keep the L-system template cache tiny (11 trees x 4 levels). */
+/** Seed buckets keep the L-system template cache tiny (11 trees x 10 levels). */
 export const TREE_SEED_VALUES = 11;
 const TEMPLATE_TREE_H = 10.0;
 const TEMPLATE_TREE_R = 4.0;
@@ -149,7 +155,7 @@ export function treeLodDepth(distanceM: number): number {
     return 0;
   }
   const depth = Math.ceil(TREE_MAX_DEPTH
-    * Math.exp(-distanceM / (TREE_LSYSTEM_RADIUS_M / 2)));
+    * Math.exp(-distanceM / TREE_LOD_FALLOFF_M));
   return Math.max(1, Math.min(TREE_MAX_DEPTH, depth));
 }
 
@@ -185,8 +191,9 @@ export function generateTreeBranches(tree: {
                  length: number, radius: number, level: number): void => {
     out.push({ ax, ay, az, length, dx, dy, dz, r0: radius });
     if (level <= 0) return;
-    const children = tree.conifer ? (rng() < 0.65 ? 3 : 2)
-      : (rng() < 0.45 ? 3 : 2);
+    // Bounded branching (1-2 children) keeps 10 LOD levels within budget.
+    const children = tree.conifer ? (rng() < 0.65 ? 2 : 1)
+      : (rng() < 0.45 ? 2 : 1);
     const bx = ax + dx * length;
     const by = ay + dy * length;
     const bz = az + dz * length;
@@ -195,8 +202,8 @@ export function generateTreeBranches(tree: {
       const angle = baseAngle + (i / children) * Math.PI * 2
         + (rng() - 0.5) * 0.9;
       const spread = (tree.conifer ? 0.55 : 0.75) + (rng() - 0.5) * 0.35;
-      const cl = length * (0.60 + rng() * 0.18);
-      const cr = radius * (0.64 + rng() * 0.14);
+      const cl = length * (0.68 + rng() * 0.14);
+      const cr = radius * (0.82 + rng() * 0.06);
       const sx = Math.cos(angle) * Math.sin(spread);
       const sy = Math.sin(angle) * Math.sin(spread);
       const sz = Math.cos(spread);
@@ -291,7 +298,8 @@ export function treeSeedBucket(seed: number): number {
     Math.floor(seed * TREE_SEED_VALUES)));
 }
 
-/** Build the 4 LOD levels (depth 1..4) for one canonical seed template. */
+/** Build the 10 nested LOD levels (depth 1..10) for one canonical seed
+ *  template from a single full-depth tree. */
 export function buildTreeTemplates(bucket: number): TreeLevelTemplate[] {
   const b = Math.max(0, Math.min(TREE_SEED_VALUES - 1,
     Math.floor(bucket)));
@@ -300,16 +308,33 @@ export function buildTreeTemplates(bucket: number): TreeLevelTemplate[] {
     conifer: b % 2 === 1, shade: b / (TREE_SEED_VALUES - 1),
     seed: (b + 0.5) / TREE_SEED_VALUES,
   };
+  const full = generateTreeBranches(tree, TREE_MAX_DEPTH);
+  const keyOf = (x: number, y: number, z: number): string =>
+    `${Math.round(x * 1000)}:${Math.round(y * 1000)}:${Math.round(z * 1000)}`;
+  const rootKey = full.length > 0
+    ? keyOf(full[0]!.ax, full[0]!.ay, full[0]!.az) : "";
+  const tipLevels = new Map<string, number>();
+  const levelsOfBranches: number[] = [];
+  for (const branch of full) {
+    const baseKey = keyOf(branch.ax, branch.ay, branch.az);
+    const level = baseKey === rootKey ? 0
+      : (tipLevels.get(baseKey) ?? 0) + 1;
+    levelsOfBranches.push(level);
+    const tipKey = keyOf(branch.ax + branch.dx * branch.length,
+      branch.ay + branch.dy * branch.length,
+      branch.az + branch.dz * branch.length);
+    tipLevels.set(tipKey, level);
+  }
   const levels: TreeLevelTemplate[] = [];
   for (let depth = 1; depth <= TREE_MAX_DEPTH; depth++) {
-    const branches = generateTreeBranches(tree, depth);
+    const branches = full.filter((_, i) => levelsOfBranches[i]! < depth);
     const leaves = generateTreeLeaves(tree, branches, depth, false);
     levels.push({ branches, leaves });
   }
   return levels;
 }
 
-/** The L-Systems Worker cache: seed bucket -> 4 LOD levels. */
+/** The L-Systems Worker cache: seed bucket -> 10 LOD levels. */
 export function buildTreeTemplateCache(): TreeTemplateCache {
   const cache: TreeTemplateCache = new Map();
   for (let bucket = 0; bucket < TREE_SEED_VALUES; bucket++) {

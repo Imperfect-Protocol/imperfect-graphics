@@ -23,8 +23,8 @@ export const WATER_CELL_SIZE_M = WATER_TILE_SIZE_M / WATER_TILE_GRID;
 export const WATER_TILE_CELLS = WATER_TILE_GRID * WATER_TILE_GRID;
 export const WATER_MAX_GRID = 48;
 export const WATER_MAX_TILES = WATER_MAX_GRID * WATER_MAX_GRID;
-/** Water CFD Thread runs at 10 fps; each fixed step covers 100 ms. */
-export const WATER_STEP_SECONDS = 0.1;
+/** Water CFD Thread runs at 50 Hz; each fixed step covers 20 ms. */
+export const WATER_STEP_SECONDS = 0.02;
 export const WATER_SEED_AMP_M = 4.95;
 /** GPU/ring-buffer payload: vec4 header (originX, originY, cols, rows)
  *  followed by [height, normalX, normalY] per cell for up to
@@ -38,7 +38,7 @@ export const WATER_MAP_NORMAL_OFFSET_FLOATS =
 export const WATER_MAP_PAYLOAD_FLOATS = WATER_MAP_HEADER_FLOATS
   + WATER_MAP_MAX_CELLS * WATER_MAP_FLOATS_PER_CELL;
 export const WATER_MAP_PAYLOAD_BYTES = WATER_MAP_PAYLOAD_FLOATS * 4;
-export const WATER_MAP_RING_CAPACITY = 4;
+export const WATER_MAP_RING_CAPACITY = 8;
 const WATER_STATIC_CACHE_MAX = 2048;
 
 const WAVE_G = 24.0;
