@@ -79,7 +79,7 @@ export function createFloraDetailCache(): FloraDetailCache {
 }
 
 export const TREE_LSYSTEM_RADIUS_M = 640.0;
-export const TREE_MAX_DEPTH = 10;
+export const TREE_MAX_DEPTH = 7;
 /** Inside this radius the LOD depth is >= 2 (branches plus foliage balls);
  *  from here to TREE_LSYSTEM_RADIUS_M is the final cone-with-trunk level. */
 export const TREE_BRANCH_RADIUS_M = TREE_LSYSTEM_RADIUS_M
@@ -102,7 +102,7 @@ export const BRANCH_MAX = 49152;
 export const LEAF_MAX = 20480;
 export const GRASS_MAX = 3648;
 export const ROCK_DETAIL_MAX = 2048;
-/** Seed buckets keep the L-system template cache tiny (11 trees x 10 levels). */
+/** Seed buckets keep the L-system template cache tiny (11 trees x 7 levels). */
 export const TREE_SEED_VALUES = 11;
 const TEMPLATE_TREE_H = 10.0;
 const TEMPLATE_TREE_R = 4.0;
@@ -191,7 +191,7 @@ export function generateTreeBranches(tree: {
                  length: number, radius: number, level: number): void => {
     out.push({ ax, ay, az, length, dx, dy, dz, r0: radius });
     if (level <= 0) return;
-    // Bounded branching (1-2 children) keeps 10 LOD levels within budget.
+    // Bounded branching (1-2 children) keeps multi-level LOD within budget.
     const children = tree.conifer ? (rng() < 0.65 ? 2 : 1)
       : (rng() < 0.45 ? 2 : 1);
     const bx = ax + dx * length;
@@ -298,7 +298,7 @@ export function treeSeedBucket(seed: number): number {
     Math.floor(seed * TREE_SEED_VALUES)));
 }
 
-/** Build the 10 nested LOD levels (depth 1..10) for one canonical seed
+/** Build the 7 nested LOD levels (depth 1..7) for one canonical seed
  *  template from a single full-depth tree. */
 export function buildTreeTemplates(bucket: number): TreeLevelTemplate[] {
   const b = Math.max(0, Math.min(TREE_SEED_VALUES - 1,
@@ -334,7 +334,7 @@ export function buildTreeTemplates(bucket: number): TreeLevelTemplate[] {
   return levels;
 }
 
-/** The L-Systems Worker cache: seed bucket -> 10 LOD levels. */
+/** The L-Systems Worker cache: seed bucket -> 7 LOD levels. */
 export function buildTreeTemplateCache(): TreeTemplateCache {
   const cache: TreeTemplateCache = new Map();
   for (let bucket = 0; bucket < TREE_SEED_VALUES; bucket++) {
