@@ -38,7 +38,7 @@ struct Frame {
   headlight1Pos : vec4f,
   headlight1Dir : vec4f,
   headlight1Cone : vec4f,
-  hexTerrain : vec4f,   // x = near-field hex supersampling, y = erosion enabled
+  hexTerrain : vec4f,   // x = near-field hex supersampling, y = erosion enabled, z = L-systems enabled
 };
 @group(0) @binding(0) var<uniform> frame : Frame;
 

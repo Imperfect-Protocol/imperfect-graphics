@@ -291,6 +291,11 @@ export class FrameRecord {
     this.words[117] = enabled ? 1 : 0;
   }
 
+  /** Near-field L-system flora detail flag (hexTerrain.z). */
+  setLSystems(enabled: boolean): void {
+    this.words[118] = enabled ? 1 : 0;
+  }
+
   get data(): Float32Array {
     return this.words;
   }

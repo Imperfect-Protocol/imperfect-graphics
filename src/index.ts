@@ -29,9 +29,19 @@ export type { VertexChannel } from "./scene/vertices";
 export { QuadGeometry } from "./geometries/quad";
 export { BoxGeometry } from "./geometries/box";
 export { ConeGeometry } from "./geometries/cone";
+export { BallGeometry } from "./geometries/ball";
 export { GableGeometry } from "./geometries/gable";
 export { StructureClump, STRUCTURE_MAX } from "./kernels/structures";
 export type { StructureInstance } from "./kernels/structures";
+export {
+  BOULDER_CHILD_RADIUS_M, BOULDER_DETAIL_RADIUS_M, BRANCH_MAX,
+  GRASS_MAX, GRASS_MAX_LEAVES, GRASS_RADIUS_M, LEAF_BALL_LEVEL_GROWTH,
+  LEAF_MAX, ROCK_DETAIL_MAX, TREE_BRANCH_RADIUS_M,
+  TREE_LSYSTEM_RADIUS_M, TREE_MAX_DEPTH,
+  boulderLodLevel, createFloraDetailCache, floraSeed,
+  generateTreeLeaves, grassLodLeaves, treeLodDepth,
+} from "./kernels/flora-detail";
+export type { FloraDetailCache } from "./kernels/flora-detail";
 export { BUF, STAGE, TEXU } from "./types";
 export type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCanvasContext,

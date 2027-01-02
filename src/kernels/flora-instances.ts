@@ -17,7 +17,16 @@ import type { KernelQueue } from "../core/kernel-queue";
 import { WGSL_GROUND, WGSL_COMMON } from "../core/wgsl";
 import { ConeGeometry } from "../geometries/cone";
 import { BoulderGeometry } from "../geometries/boulder";
+import { BranchGeometry } from "../geometries/branch";
+import { BallGeometry } from "../geometries/ball";
+import { BladeGeometry } from "../geometries/blade";
 import { RenderClump } from "../scene/scene";
+import {
+  BOULDER_DETAIL_RADIUS_M, BRANCH_MAX, GRASS_MAX, LEAF_MAX,
+  ROCK_DETAIL_MAX, TREE_BRANCH_RADIUS_M,
+  createFloraDetailCache, floraFieldFromTextures, generateFloraDetail,
+  type FloraDetailCache, type FloraField,
+} from "./flora-detail";
 import type {
   WgpuBindGroup, WgpuBindGroupLayout, WgpuComputePipeline,
   WgpuRenderPassEncoder, WgpuRenderPipeline,
@@ -189,6 +198,14 @@ fn treeVs(@location(0) p : vec3f,
     out.shade = 0.0;
     return out;
   }
+  if (frame.hexTerrain.z > 0.5
+      && length(a.xy - frame.camPos.xy) < ${TREE_BRANCH_RADIUS_M.toFixed(1)}) {
+    out.pos = vec4f(0.0, 0.0, 0.5, 1.0);
+    out.world = vec3f(0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.shade = 0.0;
+    return out;
+  }
   // the two habits: conifers narrow and tall, round canopies wide
   // and squashed — the instance's own dice (land.ts's kinds)
   let conifer = b.z >= 0.5;
@@ -255,6 +272,14 @@ fn boulderVs(@location(0) p : vec3f,
     out.shade = 0.0;
     return out;
   }
+  if (frame.hexTerrain.z > 0.5
+      && length(a.xy - frame.camPos.xy) < ${BOULDER_DETAIL_RADIUS_M.toFixed(1)}) {
+    out.pos = vec4f(0.0, 0.0, 0.5, 1.0);
+    out.world = vec3f(0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.shade = 0.0;
+    return out;
+  }
   let ang = b.z * TAU;
   let c = cos(ang);
   let s = sin(ang);
@@ -294,21 +319,327 @@ fn boulderFs(v : BoulderVOut) -> @location(0) vec4f {
 }
 `;
 
+const BRANCH_WGSL = /* wgsl */ `
+struct BranchVOut {
+  @builtin(position) pos : vec4f,
+  @location(0) world : vec3f,
+  @location(1) normal : vec3f,
+  @location(2) shade : f32,
+  @location(3) thickness : f32,
+};
+@group(1) @binding(0) var<storage, read> brFlags : array<u32>;
+
+@vertex
+fn branchVs(@location(0) p : vec3f,
+            @location(1) n : vec3f,
+            @location(2) a : vec4f,   // base xyz, length
+            @location(3) b : vec4f,   // dir xyz, r0
+            @builtin(instance_index) ii : u32) -> BranchVOut {
+  var out : BranchVOut;
+  if (brFlags[ii] == 0u) {
+    out.pos = vec4f(0.0, 0.0, 0.5, 1.0);
+    out.world = vec3f(0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.shade = 0.0;
+    out.thickness = 0.0;
+    return out;
+  }
+  let axis = normalize(b.xyz);
+  let referenceAxis = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0),
+    abs(axis.x) > 0.8);
+  let side = normalize(cross(referenceAxis, axis));
+  let side2 = cross(axis, side);
+  let world = a.xyz + axis * (p.z * a.w)
+    + (side * p.x + side2 * p.y) * b.w;
+  out.world = world;
+  out.normal = normalize(side * n.x + side2 * n.y + axis * n.z);
+  out.shade = fract(sin(dot(a.xy, vec2f(12.9898, 78.233))) * 43758.5453);
+  out.thickness = b.w;
+  out.pos = paneProject(world);
+  return out;
+}
+
+@fragment
+fn branchFs(v : BranchVOut) -> @location(0) vec4f {
+  let t = distance(v.world, frame.camPos.xyz);
+  // Forest texture mapped along the trunk/limb, offset per tree.
+  let trunkMap = vec2f(v.world.x * 1.4 + v.world.z * 1.1,
+                       v.world.y * 1.4 - v.world.z * 0.9)
+    + vec2f(v.shade * 91.0, v.shade * 57.0);
+  let forestTex = biomeColour(trunkMap, 3, t);
+  var col = forestTex * (0.82 + 0.18 * clamp(v.thickness, 0.0, 1.0));
+  let ndl = max(0.0, dot(normalize(v.normal), frame.sunDir.xyz));
+  col *= 0.55 + 0.45 * ndl;
+  col *= frame.sunTint.w;
+  col *= gradeFilter(frame.grade.w);
+  if (frame.features.x > 0.5) {
+    let mixF = clamp((hazeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
+                     / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
+    col = mix(col, frame.fog.xyz / 255.0, mixF);
+  }
+  col = hdrGlare(col);
+  col *= frame.extras.y;
+  return vec4f(col, 1.0);
+}
+`;
+
+const LEAF_WGSL = /* wgsl */ `
+struct LeafVOut {
+  @builtin(position) pos : vec4f,
+  @location(0) world : vec3f,
+  @location(1) normal : vec3f,
+  @location(2) shade : f32,
+  @location(3) pad : f32,
+  @location(4) local : vec3f,
+};
+@group(1) @binding(0) var<storage, read> lfFlags : array<u32>;
+
+@vertex
+fn leafVs(@location(0) p : vec3f,
+          @location(1) n : vec3f,
+          @location(2) a : vec4f,   // base xyz, h
+          @location(3) b : vec4f,   // r, shade, kind, pad
+          @builtin(instance_index) ii : u32) -> LeafVOut {
+  var out : LeafVOut;
+  if (lfFlags[ii] == 0u) {
+    out.pos = vec4f(0.0, 0.0, 0.5, 1.0);
+    out.world = vec3f(0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.shade = 0.0;
+    out.pad = 0.0;
+    out.local = vec3f(0.0);
+    return out;
+  }
+  let centre = a.xyz + vec3f(0.0, 0.0, a.w * 0.5);
+  let radii = vec3f(b.x, b.x, a.w * 0.5);
+  out.world = centre + p * radii;
+  out.normal = n;
+  out.shade = b.y;
+  out.pad = b.w;
+  out.local = p;
+  out.pos = paneProject(out.world);
+  return out;
+}
+
+@fragment
+fn leafFs(v : LeafVOut) -> @location(0) vec4f {
+  let t = distance(v.world, frame.camPos.xyz);
+  let n = textureSample(noiseTex, noiseSamp, v.world.xy / 512.0);
+  let pick = clamp(0.5 * v.shade + 0.5 * n.x, 0.0, 1.0);
+  let tRange = rangeDist(t);
+  let strength = clamp((2000.0 - tRange) / 1800.0, 0.0, 1.0);
+  let shade = mix(1.0, pick, strength);
+  // Tree texture (tree.jpg, palette 6), randomly rotated/offset per ball
+  // and mapped onto the sphere surface.
+  let angA = v.pad * TAU;
+  let ca = cos(angA);
+  let sa = sin(angA);
+  let angB = fract(v.pad * 5.37) * TAU;
+  let cb = cos(angB);
+  let sb = sin(angB);
+  let r1 = vec3f(ca * v.local.x - sa * v.local.y,
+                 sa * v.local.x + ca * v.local.y, v.local.z);
+  let r2 = vec3f(cb * r1.x + sb * r1.z, r1.y,
+                 -sb * r1.x + cb * r1.z);
+  let mapScale = 7.0 + 9.0 * fract(v.pad * 11.3);
+  let mapped = vec2f(r2.x + r2.z * 0.6, r2.y - r2.z * 0.4) * mapScale
+    + vec2f(v.pad * 137.0, v.pad * 71.0);
+  let grain = textureSample(noiseTex, noiseSamp, mapped / 64.0).x;
+  let treePick = clamp(0.55 * colourPick(mapped, 3)
+    + 0.25 * grain + 0.20 * shade, 0.0, 1.0);
+  var col = weightedPalette(6, treePick);
+  let ndl = max(0.0, dot(normalize(v.normal), frame.sunDir.xyz));
+  col *= 0.55 + 0.45 * ndl;
+  col *= frame.sunTint.w;
+  col *= gradeFilter(frame.grade.w);
+  if (frame.features.x > 0.5) {
+    let mixF = clamp((hazeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
+                     / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
+    col = mix(col, frame.fog.xyz / 255.0, mixF);
+  }
+  col = hdrGlare(col);
+  col *= frame.extras.y;
+  return vec4f(col, 1.0);
+}
+`;
+
+const GRASS_WGSL = /* wgsl */ `
+struct GrassVOut {
+  @builtin(position) pos : vec4f,
+  @location(0) world : vec3f,
+  @location(1) normal : vec3f,
+  @location(2) base : vec2f,
+  @location(3) shade : f32,
+};
+@group(1) @binding(0) var<storage, read> grFlags : array<u32>;
+
+@vertex
+fn grassVs(@location(0) p : vec3f,
+           @location(1) n : vec3f,
+           @location(2) a : vec4f,   // base xyz, height
+           @location(3) b : vec4f,   // lean xy, width, bend
+           @builtin(instance_index) ii : u32) -> GrassVOut {
+  var out : GrassVOut;
+  if (grFlags[ii] == 0u) {
+    out.pos = vec4f(0.0, 0.0, 0.5, 1.0);
+    out.world = vec3f(0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.base = vec2f(0.0);
+    out.shade = 0.0;
+    return out;
+  }
+  let lean = vec2f(b.x, b.y);
+  let ll = length(lean);
+  let dir = select(vec2f(1.0, 0.0), lean / max(ll, 1e-4), ll > 1e-4);
+  let side = vec3f(-dir.y, dir.x, 0.0);
+  let bend = a.w * b.w * p.z * p.z;
+  let world = vec3f(a.x, a.y, a.z) + vec3f(0.0, 0.0, p.z * a.w)
+    + vec3f(dir.x, dir.y, 0.0) * bend + side * (p.x * b.z);
+  out.world = world;
+  out.normal = normalize(vec3f(-dir.x * 0.45, -dir.y * 0.45, 1.0));
+  out.base = a.xy;
+  out.shade = fract(sin(dot(a.xy, vec2f(12.9898, 78.233))) * 43758.5453);
+  out.pos = paneProject(world);
+  return out;
+}
+
+@fragment
+fn grassFs(v : GrassVOut) -> @location(0) vec4f {
+  let t = distance(v.world, frame.camPos.xyz);
+  let baseCol = smoothGroundColour(v.base, 0.25, 0.25, t, frame.glare.w);
+  let ndl = max(0.0, dot(normalize(v.normal), frame.sunDir.xyz));
+  var col = baseCol * (0.62 + 0.38 * ndl) * (0.9 + 0.2 * v.shade);
+  col *= frame.sunTint.w;
+  col *= gradeFilter(frame.grade.w);
+  if (frame.features.x > 0.5) {
+    let mixF = clamp((hazeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
+                     / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
+    col = mix(col, frame.fog.xyz / 255.0, mixF);
+  }
+  col = hdrGlare(col);
+  col *= frame.extras.y;
+  return vec4f(col, 1.0);
+}
+`;
+
+const ROCK_DETAIL_WGSL = /* wgsl */ `
+struct RockVOut {
+  @builtin(position) pos : vec4f,
+  @location(0) world : vec3f,
+  @location(1) normal : vec3f,
+  @location(2) shade : f32,
+};
+@group(1) @binding(0) var<storage, read> rkFlags : array<u32>;
+
+@vertex
+fn rockDetailVs(@location(0) p : vec3f,
+                @location(1) n : vec3f,
+                @location(2) a : vec4f,   // x, y, z, h
+                @location(3) b : vec4f,   // r, shade, kind, pad
+                @builtin(instance_index) ii : u32) -> RockVOut {
+  var out : RockVOut;
+  if (rkFlags[ii] == 0u) {
+    out.pos = vec4f(0.0, 0.0, 0.5, 1.0);
+    out.world = vec3f(0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.shade = 0.0;
+    return out;
+  }
+  let ang = b.z * TAU;
+  let c = cos(ang);
+  let s = sin(ang);
+  let seed = b.z * 17.0 + b.w * 31.0;
+  let dist = distance(a.xyz, frame.camPos.xyz);
+  let close = clamp(1.0 - dist / ${BOULDER_DETAIL_RADIUS_M.toFixed(1)}, 0.0, 1.0);
+  let dent = 0.16 * sin(p.x * 7.0 + seed) * cos(p.y * 5.0 - seed)
+    + close * (0.10 * sin(p.x * 15.0 + seed * 1.7)
+      * cos(p.y * 13.0 - seed)
+      + 0.07 * sin(p.z * 17.0 + seed * 0.9)
+      * cos(p.x * 11.0 + seed));
+  var q = p * (1.0 + dent);
+  q.x *= (0.75 + 0.5 * b.w) * b.x;
+  q.y *= (0.75 + 0.5 * b.z) * b.x;
+  q.z *= a.w * 0.5;
+  let rx = q.x * c - q.y * s;
+  let ry = q.x * s + q.y * c;
+  out.world = a.xyz + vec3f(rx, ry, q.z + a.w * 0.35);
+  let nx = n.x * c - n.y * s;
+  let ny = n.x * s + n.y * c;
+  out.normal = normalize(vec3f(nx, ny, n.z));
+  out.shade = b.y;
+  out.pos = paneProject(out.world);
+  return out;
+}
+
+@fragment
+fn rockDetailFs(v : RockVOut) -> @location(0) vec4f {
+  let t = distance(v.world, frame.camPos.xyz);
+  var col = biomeColour(v.world.xy, 2, t);
+  let ndl = max(0.0, dot(normalize(v.normal), frame.sunDir.xyz));
+  col *= 0.55 + 0.45 * ndl;
+  col *= frame.sunTint.w;
+  col *= gradeFilter(frame.grade.w);
+  if (frame.features.x > 0.5) {
+    let mixF = clamp((hazeDist(t) - ${FAR_HALF.toFixed(1)} * 0.55)
+                     / (${FAR_HALF.toFixed(1)} * 0.40), 0.0, 1.0);
+    col = mix(col, frame.fog.xyz / 255.0, mixF);
+  }
+  col = hdrGlare(col);
+  col *= frame.extras.y;
+  return vec4f(col, 1.0);
+}
+`;
+
 export class FloraClump extends RenderClump {
   private readonly cone = new ConeGeometry(8);
   private readonly boulder = new BoulderGeometry();
+  private readonly branch = new BranchGeometry();
+  private readonly ball = new BallGeometry();
+  private readonly blade = new BladeGeometry();
   private readonly genPipeline: WgpuComputePipeline;
   private readonly renderPipeline: WgpuRenderPipeline;
   private readonly boulderPipeline: WgpuRenderPipeline;
+  private readonly branchPipeline: WgpuRenderPipeline;
+  private readonly leafPipeline: WgpuRenderPipeline;
+  private readonly grassPipeline: WgpuRenderPipeline;
+  private readonly rockDetailPipeline: WgpuRenderPipeline;
   private readonly genLayout: WgpuBindGroupLayout;
   private readonly drawLayout: WgpuBindGroupLayout;
   readonly treeCountBuf: GpuBuffer;
   readonly boulderCountBuf: GpuBuffer;
+  readonly branchCountBuf: GpuBuffer;
+  readonly leafCountBuf: GpuBuffer;
+  readonly grassCountBuf: GpuBuffer;
+  readonly rockDetailCountBuf: GpuBuffer;
   private readonly genGroup: WgpuBindGroup;
   private readonly indexGroup: WgpuBindGroup;
   private readonly boulderIndexGroup: WgpuBindGroup;
   private readonly drawGroup: WgpuBindGroup;
   private readonly boulderDrawGroup: WgpuBindGroup;
+  private readonly branchDrawGroup: WgpuBindGroup;
+  private readonly leafDrawGroup: WgpuBindGroup;
+  private readonly grassDrawGroup: WgpuBindGroup;
+  private readonly rockDetailDrawGroup: WgpuBindGroup;
+  private readonly branchIndexGroup: WgpuBindGroup;
+  private readonly leafIndexGroup: WgpuBindGroup;
+  private readonly grassIndexGroup: WgpuBindGroup;
+  private readonly rockDetailIndexGroup: WgpuBindGroup;
+  private readonly field: FloraField | null;
+  private readonly branchInstances: GpuBuffer;
+  private readonly branchFlags: GpuBuffer;
+  private readonly leafInstances: GpuBuffer;
+  private readonly leafFlags: GpuBuffer;
+  private readonly grassInstances: GpuBuffer;
+  private readonly grassFlags: GpuBuffer;
+  private readonly rockDetailInstances: GpuBuffer;
+  private readonly rockDetailFlags: GpuBuffer;
+  private camX = 0;
+  private camY = 0;
+  private lastDetailX = Number.NaN;
+  private lastDetailY = Number.NaN;
+  private lastDetailLSystems: boolean | null = null;
+  private lsystems = true;
+  private readonly detailCache: FloraDetailCache = createFloraDetailCache();
   private readonly instances: GpuBuffer;
   private readonly flags: GpuBuffer;
   private readonly boulders: GpuBuffer;
@@ -319,8 +650,14 @@ export class FloraClump extends RenderClump {
               canvasFormat: string,
               private readonly group0: WgpuBindGroup,
               group0Layout: WgpuBindGroupLayout,
-              private readonly tiles: TileIndexMap) {
+              private readonly tiles: TileIndexMap,
+              world?: {
+                biomes: Uint8Array; heights: Float32Array;
+                smooth: Uint8Array; bogs?: Uint8Array;
+                heightAt?: (x: number, y: number, distance: number) => number;
+              }) {
     super("flora");
+    this.field = world === undefined ? null : floraFieldFromTextures(world);
     const dev = gpu.device;
 
     // --- generation (compute) ----------------------------------------
@@ -427,6 +764,51 @@ export class FloraClump extends RenderClump {
       },
     });
 
+    const detailPipeline = (code: string, entry: string,
+                            geometryStride: number): WgpuRenderPipeline =>
+      dev.createRenderPipeline({
+        layout: dev.createPipelineLayout({
+          bindGroupLayouts: [group0Layout, this.drawLayout],
+        }),
+        vertex: {
+          module: dev.createShaderModule({
+            code: WGSL_COMMON + WGSL_GROUND + code,
+          }),
+          entryPoint: entry,
+          buffers: [
+            { arrayStride: geometryStride, attributes: [
+              { shaderLocation: 0, offset: 0, format: "float32x3" },
+              { shaderLocation: 1, offset: 12, format: "float32x3" },
+            ] },
+            { arrayStride: 32, stepMode: "instance", attributes: [
+              { shaderLocation: 2, offset: 0, format: "float32x4" },
+              { shaderLocation: 3, offset: 16, format: "float32x4" },
+            ] },
+          ],
+        },
+        fragment: {
+          module: dev.createShaderModule({
+            code: WGSL_COMMON + WGSL_GROUND + code,
+          }),
+          entryPoint: entry.replace("Vs", "Fs"),
+          targets: [{ format: canvasFormat }],
+        },
+        primitive: { topology: "triangle-list", cullMode: "none" },
+        depthStencil: {
+          format: "depth24plus",
+          depthWriteEnabled: true,
+          depthCompare: "less",
+        },
+      });
+    this.branchPipeline = detailPipeline(BRANCH_WGSL, "branchVs",
+      this.branch.stride);
+    this.leafPipeline = detailPipeline(LEAF_WGSL, "leafVs",
+      this.ball.stride);
+    this.grassPipeline = detailPipeline(GRASS_WGSL, "grassVs",
+      this.blade.stride);
+    this.rockDetailPipeline = detailPipeline(ROCK_DETAIL_WGSL,
+      "rockDetailVs", this.boulder.stride);
+
     // --- the instance set ---------------------------------------------
     this.instances = GpuBuffer.create(gpu, TREE_MAX * 32,
                                       BUF.STORAGE | BUF.VERTEX);
@@ -438,6 +820,27 @@ export class FloraClump extends RenderClump {
     this.boulderFlags = GpuBuffer.create(gpu, 8192 * 4, BUF.STORAGE);
     this.boulderCountBuf = GpuBuffer.create(gpu, 4, BUF.STORAGE
                                                | BUF.COPY_DST);
+    this.branchInstances = GpuBuffer.create(gpu, BRANCH_MAX * 32,
+      BUF.STORAGE | BUF.VERTEX | BUF.COPY_DST);
+    this.branchFlags = GpuBuffer.create(gpu, BRANCH_MAX * 4, BUF.STORAGE);
+    this.branchCountBuf = GpuBuffer.create(gpu, 4,
+      BUF.STORAGE | BUF.COPY_DST);
+    this.leafInstances = GpuBuffer.create(gpu, LEAF_MAX * 32,
+      BUF.STORAGE | BUF.VERTEX | BUF.COPY_DST);
+    this.leafFlags = GpuBuffer.create(gpu, LEAF_MAX * 4, BUF.STORAGE);
+    this.leafCountBuf = GpuBuffer.create(gpu, 4,
+      BUF.STORAGE | BUF.COPY_DST);
+    this.grassInstances = GpuBuffer.create(gpu, GRASS_MAX * 32,
+      BUF.STORAGE | BUF.VERTEX | BUF.COPY_DST);
+    this.grassFlags = GpuBuffer.create(gpu, GRASS_MAX * 4, BUF.STORAGE);
+    this.grassCountBuf = GpuBuffer.create(gpu, 4,
+      BUF.STORAGE | BUF.COPY_DST);
+    this.rockDetailInstances = GpuBuffer.create(gpu, ROCK_DETAIL_MAX * 32,
+      BUF.STORAGE | BUF.VERTEX | BUF.COPY_DST);
+    this.rockDetailFlags = GpuBuffer.create(gpu, ROCK_DETAIL_MAX * 4,
+      BUF.STORAGE);
+    this.rockDetailCountBuf = GpuBuffer.create(gpu, 4,
+      BUF.STORAGE | BUF.COPY_DST);
     const consts = new Float32Array([REGION, LATTICE, 0, 0]);
     const constsBuf = GpuBuffer.seeded(gpu, consts, BUF.STORAGE);
     this.genGroup = dev.createBindGroup({
@@ -467,6 +870,99 @@ export class FloraClump extends RenderClump {
         { binding: 0, resource: { buffer: this.boulderFlags.raw } },
       ],
     });
+    this.branchIndexGroup = tiles.treeGroup(this.branchInstances,
+      this.branchFlags, this.branchCountBuf);
+    this.leafIndexGroup = tiles.treeGroup(this.leafInstances,
+      this.leafFlags, this.leafCountBuf);
+    this.grassIndexGroup = tiles.treeGroup(this.grassInstances,
+      this.grassFlags, this.grassCountBuf);
+    this.rockDetailIndexGroup = tiles.treeGroup(this.rockDetailInstances,
+      this.rockDetailFlags, this.rockDetailCountBuf);
+    this.branchDrawGroup = dev.createBindGroup({
+      layout: this.drawLayout,
+      entries: [{ binding: 0, resource: { buffer: this.branchFlags.raw } }],
+    });
+    this.leafDrawGroup = dev.createBindGroup({
+      layout: this.drawLayout,
+      entries: [{ binding: 0, resource: { buffer: this.leafFlags.raw } }],
+    });
+    this.grassDrawGroup = dev.createBindGroup({
+      layout: this.drawLayout,
+      entries: [{ binding: 0, resource: { buffer: this.grassFlags.raw } }],
+    });
+    this.rockDetailDrawGroup = dev.createBindGroup({
+      layout: this.drawLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.rockDetailFlags.raw } },
+      ],
+    });
+  }
+
+  /** Camera position/time for deterministic near-field detail generation. */
+  setCamera(position: readonly [number, number, number], _time: number): void {
+    this.camX = position[0];
+    this.camY = position[1];
+  }
+
+  /** Toggle near-field L-system detail; off restores cone/boulder fallbacks. */
+  setLSystems(enabled: boolean): void {
+    if (this.lsystems === enabled) {
+      return;
+    }
+    this.lsystems = enabled;
+    this.lastDetailLSystems = null;
+  }
+
+  private uploadDetail(field: FloraField | null): void {
+    if (field !== null && this.camX === this.lastDetailX
+        && this.camY === this.lastDetailY
+        && this.lsystems === this.lastDetailLSystems) {
+      return;
+    }
+    this.lastDetailX = this.camX;
+    this.lastDetailY = this.camY;
+    this.lastDetailLSystems = this.lsystems;
+    const frame = field === null || !this.lsystems
+      ? { branches: [], leaves: [], grass: [], rocks: [] }
+      : generateFloraDetail(field, this.camX, this.camY, this.detailCache);
+    const branches = new Float32Array(frame.branches.length * 8);
+    frame.branches.forEach((b, i) => {
+      branches.set([b.ax, b.ay, b.az, b.length,
+        b.dx, b.dy, b.dz, b.r0], i * 8);
+    });
+    const leaves = new Float32Array(frame.leaves.length * 8);
+    frame.leaves.forEach((l, i) => {
+      leaves.set([l.x, l.y, l.z, l.h, l.r, l.shade, l.kind, l.pad], i * 8);
+    });
+    const grass = new Float32Array(frame.grass.length * 8);
+    frame.grass.forEach((g, i) => {
+      grass.set([g.x, g.y, g.z, g.height,
+        g.leanX, g.leanY, g.width, g.bend], i * 8);
+    });
+    const rocks = new Float32Array(frame.rocks.length * 8);
+    frame.rocks.forEach((r, i) => {
+      rocks.set([r.x, r.y, r.z, r.h, r.r, r.shade, r.kind, r.pad], i * 8);
+    });
+    if (branches.length > 0) {
+      this.gpu.queue.writeBuffer(this.branchInstances.raw, 0, branches);
+    }
+    if (leaves.length > 0) {
+      this.gpu.queue.writeBuffer(this.leafInstances.raw, 0, leaves);
+    }
+    if (grass.length > 0) {
+      this.gpu.queue.writeBuffer(this.grassInstances.raw, 0, grass);
+    }
+    if (rocks.length > 0) {
+      this.gpu.queue.writeBuffer(this.rockDetailInstances.raw, 0, rocks);
+    }
+    this.gpu.queue.writeBuffer(this.branchCountBuf.raw, 0,
+      new Uint32Array([frame.branches.length]));
+    this.gpu.queue.writeBuffer(this.leafCountBuf.raw, 0,
+      new Uint32Array([frame.leaves.length]));
+    this.gpu.queue.writeBuffer(this.grassCountBuf.raw, 0,
+      new Uint32Array([frame.grass.length]));
+    this.gpu.queue.writeBuffer(this.rockDetailCountBuf.raw, 0,
+      new Uint32Array([frame.rocks.length]));
   }
 
   override enqueueKernels(queue: KernelQueue): void {
@@ -474,6 +970,7 @@ export class FloraClump extends RenderClump {
     // plant, then index — queued in order, one compute pass
     this.gpu.queue.writeBuffer(this.treeCountBuf.raw, 0, this.zeroWord);
     this.gpu.queue.writeBuffer(this.boulderCountBuf.raw, 0, this.zeroWord);
+    this.uploadDetail(this.field);
     const cells = Math.ceil((2.0 * REGION) / LATTICE) + 2;
     const wg = Math.ceil(cells / 8);
     queue.enqueue(this.genPipeline, [this.group0, this.genGroup], [wg, wg, 1]);
@@ -486,6 +983,22 @@ export class FloraClump extends RenderClump {
     queue.enqueue(this.tiles.treeIndexPipeline,
                   [this.group0, this.boulderIndexGroup],
                   [bIdxWg, 1, 1], 1);
+    const branchWg = Math.ceil(BRANCH_MAX / 64);
+    queue.enqueue(this.tiles.branchIndexPipeline,
+                  [this.group0, this.branchIndexGroup],
+                  [branchWg, 1, 1], 1);
+    const leafWg = Math.ceil(LEAF_MAX / 64);
+    queue.enqueue(this.tiles.treeIndexPipeline,
+                  [this.group0, this.leafIndexGroup],
+                  [leafWg, 1, 1], 1);
+    const grassWg = Math.ceil(GRASS_MAX / 64);
+    queue.enqueue(this.tiles.grassIndexPipeline,
+                  [this.group0, this.grassIndexGroup],
+                  [grassWg, 1, 1], 1);
+    const rockWg = Math.ceil(ROCK_DETAIL_MAX / 64);
+    queue.enqueue(this.tiles.treeIndexPipeline,
+                  [this.group0, this.rockDetailIndexGroup],
+                  [rockWg, 1, 1], 1);
   }
 
   override drawPass(pass: WgpuRenderPassEncoder): void {
@@ -510,5 +1023,32 @@ export class FloraClump extends RenderClump {
     pass.setVertexBuffer(1, this.boulders.raw);
     pass.setBindGroup(1, this.boulderDrawGroup);
     pass.drawIndexed(this.boulder.indexCount, 8192);
+    this.drawDetail(pass, this.branchPipeline, this.branch,
+      this.branchInstances, this.branchDrawGroup, BRANCH_MAX);
+    this.drawDetail(pass, this.leafPipeline, this.ball,
+      this.leafInstances, this.leafDrawGroup, LEAF_MAX);
+    this.drawDetail(pass, this.grassPipeline, this.blade,
+      this.grassInstances, this.grassDrawGroup, GRASS_MAX);
+    this.drawDetail(pass, this.rockDetailPipeline, this.boulder,
+      this.rockDetailInstances, this.rockDetailDrawGroup, ROCK_DETAIL_MAX);
+  }
+
+  private drawDetail(pass: WgpuRenderPassEncoder,
+                     pipeline: WgpuRenderPipeline,
+                     geometry: BranchGeometry | BallGeometry | BladeGeometry
+                       | BoulderGeometry | ConeGeometry,
+                     instances: GpuBuffer,
+                     drawGroup: WgpuBindGroup,
+                     cap: number): void {
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.group0);
+    const indices = geometry.indexBufferOf(this.gpu);
+    if (indices !== null) {
+      pass.setIndexBuffer(indices.raw, "uint32");
+    }
+    pass.setVertexBuffer(0, geometry.vertexBufferOf(this.gpu).raw);
+    pass.setVertexBuffer(1, instances.raw);
+    pass.setBindGroup(1, drawGroup);
+    pass.drawIndexed(geometry.indexCount, cap);
   }
 }

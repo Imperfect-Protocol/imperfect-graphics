@@ -55,7 +55,10 @@ function logRendererError(message: string, detail: unknown): void {
   const sink = (globalThis as {
     console?: { error?: (...args: unknown[]) => void };
   }).console;
-  sink?.error?.(message, detail);
+  const text = detail instanceof Error
+    ? detail.message
+    : (detail as { message?: string } | null)?.message ?? detail;
+  sink?.error?.(message, text);
 }
 
 /** The world data the renderer uploads: the land-use plan's height
@@ -81,6 +84,9 @@ export interface WorldTextures {
   heights120: Float32Array;
   /** 128×128 secondary vector field (vx, vy) interleaved. */
   erosionMap: Float32Array;
+  /** Optional final terrain height sampler (after erosion and hex
+   *  near-field) used to seat objects on the rendered terrain. */
+  heightAt?: (x: number, y: number, distance: number) => number;
 }
 
 /** Periodic value noise for the variation texture — land.ts's vnoise
@@ -186,6 +192,7 @@ export class GpuWorldRenderer implements WorldRenderer {
   private readonly tiles: TileIndexMap;
   private readonly terrain: TerrainClump;
   private readonly structures: StructureClump;
+  private readonly flora: FloraClump;
   private structureInstances: readonly StructureInstance[] = [];
   private readonly frameUniform: GpuBuffer;
   private readonly sun = Light.sun();
@@ -427,8 +434,9 @@ export class GpuWorldRenderer implements WorldRenderer {
     this.structures = new StructureClump(gpu, HDR_FORMAT, group0,
                                         group0Layout);
     this.scene.addClump(this.structures);
-    this.scene.addClump(
-      new FloraClump(gpu, HDR_FORMAT, group0, group0Layout, this.tiles));
+    this.flora = new FloraClump(gpu, HDR_FORMAT, group0, group0Layout,
+                                this.tiles, world);
+    this.scene.addClump(this.flora);
   }
 
   /** Acquire the device and build the pipeline, or null when WebGPU
@@ -586,6 +594,8 @@ export class GpuWorldRenderer implements WorldRenderer {
     const eyeLevel = Math.max(0.0, Math.min(SHADOW_LEVELS - 1.0,
       Math.log2(Math.max(eyeHeight, 1e-6) / SHADOW_ALT_PER_LEVEL)));
     const pos = this.scene.camera.position;
+    const now = (globalThis.performance?.now?.() ?? Date.now()) / 1000.0;
+    this.flora.setCamera([pos[0], pos[1], pos[2]], now);
     this.terrain.setRenderRange(this.renderRange);
     this.record.viewProj = this.scene.camera.viewProj;
     this.record.setCamPos([pos[0], pos[1], pos[2]], this.terrain.nearHalf);
@@ -604,6 +614,8 @@ export class GpuWorldRenderer implements WorldRenderer {
     ]);
     this.record.setHexTerrain(this.features.hexTerrain);
     this.record.setErosion(this.features.erosion);
+    this.record.setLSystems(this.features.lsystems);
+    this.flora.setLSystems(this.features.lsystems);
     this.record.setZenith(this.mood.zenith, this.mood.discSize);
     this.record.setFog(this.mood.fog, this.mood.brightness);
     this.record.setSunTint(this.mood.disc, this.mood.ambient);
@@ -611,7 +623,6 @@ export class GpuWorldRenderer implements WorldRenderer {
                           this.exposure,
                           eyeHeight < CRASH_FLOOR_EYE_M ? 1 : 0);
     this.record.setGrade(this.mood.grade, GROUND_GRADE);
-    const now = (globalThis.performance?.now?.() ?? Date.now()) / 1000.0;
     this.record.setGlare(this.glare, GLARE_BOOST, this.mood.saturation, now);
     const curvedSide = cam.curvedSide ?? 0;
     this.record.setPane(curvedSide,

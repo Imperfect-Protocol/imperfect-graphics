@@ -17,6 +17,8 @@ export interface RenderFeatures {
   hexTerrain: boolean;
   /** Secondary-heightmap sample-offset erosion (heightmap sampling). */
   erosion: boolean;
+  /** Near-field L-system flora detail (trees, grass, boulders). */
+  lsystems: boolean;
 }
 
 export const DEFAULT_FEATURES: RenderFeatures = {
@@ -26,4 +28,5 @@ export const DEFAULT_FEATURES: RenderFeatures = {
   sunShadows: false,
   hexTerrain: true,
   erosion: true,
+  lsystems: true,
 };

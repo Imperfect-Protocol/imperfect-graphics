@@ -36,7 +36,8 @@ const TILES_MAX = 8192;
 // One index-map module per instance-record KIND (the record struct and
 // the entry point differ; the tile-append law — indexOne — is shared,
 // and the quads carry their own corner law on top of it).
-function indexWgsl(record: string, entry: "quads" | "trees"): string {
+function indexWgsl(record: string,
+                   entry: "quads" | "trees" | "branches" | "grass"): string {
   const bindings = /* wgsl */ `
 @group(1) @binding(0) var<storage, read> instances : Instances;
 @group(1) @binding(1) var<storage, read_write> flags : array<atomic<u32>>;
@@ -194,7 +195,42 @@ fn indexTrees(@builtin(global_invocation_id) gid : vec3u) {
   indexOne(gi, centre, max(tr.r * 1.5, tr.h) * 0.6);
 }
 `;
-  const entries = entry === "quads" ? indexQuad + quadEntry : treeEntry;
+  const branchEntry = /* wgsl */ `
+@compute @workgroup_size(64)
+fn indexBranches(@builtin(global_invocation_id) gid : vec3u) {
+  let gi = gid.x;
+  let n = min(countBuf, TREE_MAX);
+  if (gi >= n) {
+    if (gi < TREE_MAX) {
+      atomicStore(&flags[gi], 0u);
+    }
+    return;
+  }
+  let br = instances.branches[gi];
+  let dir = normalize(vec3f(br.dx, br.dy, br.dz));
+  let centre = vec3f(br.ax, br.ay, br.az) + dir * (br.length * 0.5);
+  indexOne(gi, centre, br.length * 0.5 + br.r0);
+}
+`;
+  const grassEntry = /* wgsl */ `
+@compute @workgroup_size(64)
+fn indexGrass(@builtin(global_invocation_id) gid : vec3u) {
+  let gi = gid.x;
+  let n = min(countBuf, TREE_MAX);
+  if (gi >= n) {
+    if (gi < TREE_MAX) {
+      atomicStore(&flags[gi], 0u);
+    }
+    return;
+  }
+  let gr = instances.grass[gi];
+  let centre = vec3f(gr.x, gr.y, gr.z + gr.height * 0.5);
+  indexOne(gi, centre, max(gr.height * 0.6, gr.width * 2.0));
+}
+`;
+  const entries = entry === "quads" ? indexQuad + quadEntry
+    : entry === "trees" ? treeEntry
+    : entry === "branches" ? branchEntry : grassEntry;
   return WGSL_COMMON + record + bindings + indexOne + entries;
 }
 
@@ -208,6 +244,18 @@ struct Tree { x: f32, y: f32, z: f32, h: f32,
 struct Instances { trees: array<Tree> };
 const TREE_MAX : u32 = ${TREE_MAX}u;
 `;
+const BRANCH_RECORD = /* wgsl */ `
+struct Branch { ax: f32, ay: f32, az: f32, length: f32,
+                dx: f32, dy: f32, dz: f32, r0: f32 };
+struct Instances { branches: array<Branch> };
+const TREE_MAX : u32 = ${TREE_MAX}u;
+`;
+const GRASS_RECORD = /* wgsl */ `
+struct Grass { x: f32, y: f32, z: f32, height: f32,
+               leanX: f32, leanY: f32, width: f32, bend: f32 };
+struct Instances { grass: array<Grass> };
+const TREE_MAX : u32 = ${TREE_MAX}u;
+`;
 
 /** The index map: one tile grid, shared by every instance set in the
  *  scene (terrain quads, trees) — each set registers through a bind
@@ -215,6 +263,8 @@ const TREE_MAX : u32 = ${TREE_MAX}u;
 export class TileIndexMap {
   readonly quadIndexPipeline: WgpuComputePipeline;
   readonly treeIndexPipeline: WgpuComputePipeline;
+  readonly branchIndexPipeline: WgpuComputePipeline;
+  readonly grassIndexPipeline: WgpuComputePipeline;
   private readonly layout: WgpuBindGroupLayout;
   private readonly counters: GpuBuffer;
   private readonly items: GpuBuffer;
@@ -252,6 +302,24 @@ export class TileIndexMap {
       compute: {
         module: dev.createShaderModule({ code: indexWgsl(TREE_RECORD, "trees") }),
         entryPoint: "indexTrees",
+      },
+    });
+    this.branchIndexPipeline = dev.createComputePipeline({
+      layout,
+      compute: {
+        module: dev.createShaderModule({
+          code: indexWgsl(BRANCH_RECORD, "branches"),
+        }),
+        entryPoint: "indexBranches",
+      },
+    });
+    this.grassIndexPipeline = dev.createComputePipeline({
+      layout,
+      compute: {
+        module: dev.createShaderModule({
+          code: indexWgsl(GRASS_RECORD, "grass"),
+        }),
+        entryPoint: "indexGrass",
       },
     });
     // the tile grid's own storage: counters (cleared every frame from
